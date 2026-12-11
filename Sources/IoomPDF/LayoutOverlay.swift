@@ -65,6 +65,7 @@ private func layoutMarks(for article: PaperArticle, formulas: FormulaOCRResult?)
         switch margin.kind {
         case .header: label = "HEADER"
         case .footer: label = "FOOTER"
+        case .boilerplate: label = "BOILERPLATE"
         case .pageNumber: label = "PAGE NUMBER"
         }
         add(margin.region, label, marginColor, readingOrder: false)

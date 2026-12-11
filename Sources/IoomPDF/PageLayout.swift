@@ -72,6 +72,7 @@ struct PageLayout {
 
     init(lines: [TextLine], size: CGSize, topLimit: CGFloat = 0, bottomLimit: CGFloat? = nil,
          preferredGutter: CGFloat? = nil) {
+        let lines = Self.uniqueSourceLines(lines)
         self.size = size
         self.topLimit = topLimit
         self.bottomLimit = bottomLimit ?? size.height
@@ -165,7 +166,8 @@ struct PageLayout {
         func flush() {
             guard !paragraph.isEmpty else { return }
             result.append(PaperBlock(.paragraph, bounds: paragraphBounds, text: joinProse(paragraph),
-                                     endsInSoftHyphen: paragraph.last?.endsInSoftHyphen == true))
+                                     endsInSoftHyphen: paragraph.last?.endsInSoftHyphen == true,
+                                     sourceLines: paragraph.count > 1 ? paragraph : nil))
             paragraph.removeAll(keepingCapacity: true)
             paragraphBounds = .null
         }
@@ -380,6 +382,9 @@ struct PageLayout {
 
     func headingLevel(for line: TextLine, canBeTitle: Bool) -> Int? {
         let text = line.text
+        if text.last == "-" || line.endsInSoftHyphen || (text.first?.isNumber == true && Bibliography.isNumberedEntry(text)) {
+            return nil
+        }
         if canBeTitle, line.bounds.minY < size.height * 0.27, line.bounds.height > bodyHeight * 1.67,
            text.count > 8, text.count < 160 { return 1 }
         if Self.specialHeading.contains(text.lowercased()) { return 2 }
@@ -448,6 +453,19 @@ struct PageLayout {
         if line.text.count <= 5 && line.text.allSatisfy(\.isNumber) { return true }
         let range = NSRange(line.text.startIndex..., in: line.text)
         return line.text.count <= 12 && pageCounter.firstMatch(in: line.text, range: range) != nil
+    }
+
+    private static func uniqueSourceLines(_ lines: [TextLine]) -> [TextLine] {
+        var seen: [String: [CGRect]] = [:]
+        return lines.filter { line in
+            let bounds = line.bounds
+            if seen[line.text]?.contains(where: {
+                abs($0.minX - bounds.minX) <= 0.75 && abs($0.minY - bounds.minY) <= 0.75
+                    && abs($0.maxX - bounds.maxX) <= 0.75 && abs($0.maxY - bounds.maxY) <= 0.75
+            }) == true { return false }
+            seen[line.text, default: []].append(bounds)
+            return true
+        }
     }
 
     private static func mergeFragments(_ lines: [TextLine], split: CGFloat?, joinInlineSymbols: Bool = false) -> [TextLine] {

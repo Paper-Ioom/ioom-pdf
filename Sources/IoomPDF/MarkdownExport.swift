@@ -189,9 +189,21 @@ extension PaperDocument {
         if let front = article.frontMatter {
             try Self.frontBlocks(front, abstractFormulas: math?.inline["abstract"] ?? []).forEach(write)
         }
-        if let sidebar = article.publicationSidebar {
+        let sidebar = Self.sidebarForMarkdown(article)
+        if !sidebar.isEmpty {
             try write("**Publication sidebar**")
             for item in sidebar { try write("> " + Self.paragraph(item.text)) }
+        }
+        var bibliographyAnchors: [String: [String]] = [:]
+        for entry in article.information?.bibliography ?? [] {
+            guard let first = entry.occurrences.first else { continue }
+            bibliographyAnchors["\(first.sectionIndex):\(first.blockIndex)", default: []].append(entry.id)
+        }
+        var bibliographyLinks: [String: [PaperReference]] = [:]
+        for citation in article.information?.citations ?? [] {
+            guard citation.targets.count == 1, let target = citation.targets.first else { continue }
+            bibliographyLinks["\(citation.sectionIndex):\(citation.blockIndex)", default: []]
+                .append(PaperReference(target: target, range: citation.range))
         }
         for (sectionIndex, section) in (article.sections ?? []).enumerated() {
             if let heading = section.heading {
@@ -208,6 +220,9 @@ extension PaperDocument {
                     let block = item.block
                     let key = "\(sectionIndex):\(blockIndex)"
                     let inline = math?.inline[key] ?? []
+                    for anchor in bibliographyAnchors[key] ?? [] {
+                        try write("<a id=\"\(anchor)\"></a>")
+                    }
                     if !fundingRegions.isEmpty {
                         let matchesFunding = fundingRegions.contains(item.region)
                         if matchesFunding && !insideFunding { try write(fundingOnly ? "### Funding" : "**Funding**") }
@@ -219,7 +234,17 @@ extension PaperDocument {
                         markdown = String(repeating: "#", count: block.headingLevel ?? 2)
                             + " " + Self.escape(block.text ?? "")
                     case .paragraph, .footnote:
-                        markdown = Self.paragraph(block.text ?? "", references: item.references ?? [], formulas: inline)
+                        let existing = item.references ?? []
+                        let links = (bibliographyLinks[key] ?? []).filter { link in
+                            !existing.contains { NSIntersectionRange($0.range, link.range).length > 0 }
+                                && !inline.contains { formula in
+                                    guard formula.start >= 0, formula.length > 0,
+                                          formula.start <= Int.max - formula.length else { return false }
+                                    let range = NSRange(location: formula.start, length: formula.length)
+                                    return NSIntersectionRange(range, link.range).length > 0
+                                }
+                        }
+                        markdown = Self.paragraph(block.text ?? "", references: existing + links, formulas: inline)
                     case .byline:
                         markdown = "**" + Self.paragraph(block.text ?? "", references: item.references ?? []) + "**"
                     case .affiliation:
@@ -316,6 +341,23 @@ extension PaperDocument {
 
     private static func shortDigest(_ fingerprint: SHA256.Digest) -> String {
         fingerprint.prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func sidebarForMarkdown(_ article: PaperArticle) -> [PaperText] {
+        let sidebar = article.publicationSidebar ?? []
+        guard !sidebar.isEmpty else { return [] }
+        let disclosures = (article.information?.disclosures ?? []).filter { $0.evidence.count > 1 }
+        let body = (article.sections ?? []).flatMap { $0.blocks ?? [] }
+        return sidebar.filter { item in
+            !disclosures.contains { disclosure in
+                disclosure.evidence.contains { $0.regions == item.regions && $0.text == item.text }
+                    && disclosure.evidence.contains { evidence in
+                        evidence.regions != item.regions && body.contains {
+                            $0.regions == evidence.regions && $0.block.text == evidence.text
+                        }
+                    }
+            }
+        }
     }
 
     private static func frontBlocks(_ front: PaperFrontMatter, abstractFormulas: [FormulaOCRResult.Inline]) -> [String] {

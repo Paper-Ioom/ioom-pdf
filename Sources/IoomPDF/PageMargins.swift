@@ -7,6 +7,10 @@ enum PageMargins {
         options: .caseInsensitive
     )
 
+    private static let deliveryNotice = InformationText.pattern(
+        #"^(?:Downloaded from\s+https?://\S+\s+on\s+\S|Downloaded by\s+.+?\s+(?:on\s+|from\s+https?://)|Accessed from\s+https?://\S+\s+on\s+\S)"#
+    )
+
     static func extract(from lines: inout [TextLine], repeated: [TextLine], pageIndex: Int,
                         size: CGSize, scanned: Bool) -> [PaperMargin] {
         var margins: [PaperMargin] = []
@@ -39,6 +43,16 @@ enum PageMargins {
                 }
             }
         }
+        var boilerplate: Set<Int> = []
+        for index in lines.indices where !removed.contains(index) {
+            let line = lines[index]
+            let y = line.bounds.midY / size.height
+            if (y < 0.075 || y > 0.925), !InformationText.matches(deliveryNotice, in: line.text).isEmpty {
+                add(line, as: .boilerplate)
+                removed.insert(index)
+                boilerplate.insert(index)
+            }
+        }
         // A folio can stand on its own at the edge, including in a short extract.
         for index in lines.indices where !removed.contains(index) && PageLayout.isPageNumber(lines[index], height: size.height) {
             let candidate = lines[index]
@@ -51,8 +65,9 @@ enum PageMargins {
         }
         // The native layout has always filtered folios when composing text blocks.
         // Keep its original line input for equation and figure geometry.
-        if scanned, !removed.isEmpty {
-            lines = lines.enumerated().compactMap { removed.contains($0.offset) ? nil : $0.element }
+        let excluded = scanned ? removed : boilerplate
+        if !excluded.isEmpty {
+            lines = lines.enumerated().compactMap { excluded.contains($0.offset) ? nil : $0.element }
         }
         return margins.sorted {
             if abs($0.region.bounds.midY - $1.region.bounds.midY) < 0.001 {

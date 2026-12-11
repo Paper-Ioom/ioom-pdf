@@ -129,11 +129,14 @@ Call `parsePage(at:)` for a single page. Use a block's `region.pageIndex` and `r
 | Field | Contents |
 | --- | --- |
 | `pdfMetadata`, `frontMatter` | Embedded PDF metadata and detected article metadata such as author names, affiliations, DOI, abstract, and keywords. |
+| `information` | Publication facts, bibliography entries and citations, disclosures, research resources, and grants with source evidence. |
 | `sections` | Ordered headings and blocks with source regions. Visual blocks can include captions, table cells, or structured algorithm lines. |
 | `funding`, `publicationSidebar` | Funding statements, award identifiers, and publication sidebar text. |
 | `footnotes`, `footnoteLinks`, `margins` | Footnote definitions and backlinks, headers, footers, and page numbers. |
 | `pages`, `ocrErrors` | Page dimensions, OCR status, reading bands, gutter positions, and per-page OCR errors. |
 | `formulas` | Optional LaTeX with display equation numbers, source positions, and inline UTF-16 ranges. |
+
+The information pass runs locally. It groups compatible DOI and grant records and retains each printed occurrence. Conflicting DOI entries remain separate. Bibliography entries keep their original labels and source regions. Publication facts can come from a visible region, PDF Info, or embedded XMP. Differing values remain visible as separate facts.
 
 Optional fields appear when the engine has evidence for them. Page and block indices are zero-based. Bounds use PDF points from the top-left corner of the upright visible page. A rectangle is encoded as `[[x, y], [width, height]]`.
 

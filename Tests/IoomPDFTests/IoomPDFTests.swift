@@ -798,6 +798,110 @@ final class IoomPDFTests: XCTestCase {
         }
     }
 
+    func testResearchInformationRetainsDuplicateOccurrencesAndLinksCitations() throws {
+        let first = #"""
+        BT /F1 21 Tf 104 736 Td (Document Information for Research Articles) Tj ET
+        BT /F1 10 Tf 100 699 Td (DOI: 10.1234/paper.1) Tj ET
+        BT /F1 15 Tf 72 644 Td (Introduction) Tj ET
+        BT /F1 11 Tf 72 620 Td (An earlier study [5] and its repeated citation [17] used the same dataset.) Tj ET
+        BT /F1 15 Tf 72 570 Td (Acknowledgements) Tj ET
+        BT /F1 11 Tf 72 547 Td (We thank the reviewers. This work was supported by Alpha Foundation under grant 12345.) Tj ET
+        BT /F1 15 Tf 72 498 Td (Data Availability) Tj ET
+        BT /F1 11 Tf 72 472 Td (Dataset: https://doi.org/10.1234/data.1.) Tj ET
+        BT /F1 11 Tf 72 22 Td (Downloaded from https://example.org on 12 Dec 2026.) Tj ET
+        """#
+        let next = #"""
+        BT /F1 15 Tf 72 710 Td (Funding) Tj ET
+        BT /F1 11 Tf 72 680 Td (This work was supported by Alpha Foundation under grant 12345.) Tj ET
+        BT /F1 11 Tf 72 650 Td (This research received no external funding from Beta Foundation.) Tj ET
+        BT /F1 15 Tf 72 590 Td (Data Availability) Tj ET
+        BT /F1 11 Tf 72 566 Td (Dataset: 10.1234/data.1.) Tj ET
+        BT /F1 15 Tf 72 520 Td (References) Tj ET
+        BT /F1 10 Tf 72 493 Td ([5] Smith, J. \(2020\). The First Dataset. Journal of Data.) Tj ET
+        BT /F1 10 Tf 85 479 Td (DOI: 10.1234/data.1.) Tj ET
+        BT /F1 10 Tf 72 465 Td ([17] Smith, J. \(2020\). The First Dataset. 10.1234/data.1.) Tj ET
+        """#
+        let xmp = """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/">
+          <rdf:Description prism:volume="9" prism:number="2">
+            <prism:publicationName>Journal of Evidence</prism:publicationName><prism:doi>10.1234/paper.1</prism:doi>
+          </rdf:Description>
+        </rdf:RDF>
+        """
+        try withPDF(contents: [first, next], xmp: xmp) { input, directory in
+            let document = try PaperDocument(url: input)
+            let options = ParseOptions(useOCR: false, detectVisuals: false, maxConcurrentPages: 1)
+            let article = try document.parseArticle(options: options)
+            let information = try XCTUnwrap(article.information)
+            let publications = try XCTUnwrap(information.publication)
+            XCTAssertEqual(publications.first { $0.kind == .journal }?.value, "Journal of Evidence")
+            XCTAssertEqual(publications.first { $0.kind == .volume }?.value, "9")
+            XCTAssertEqual(publications.first { $0.kind == .doi }?.evidence.map(\.source), [.page, .xmp])
+            let bibliography = try XCTUnwrap(information.bibliography)
+            XCTAssertEqual(bibliography.count, 1)
+            let entry = try XCTUnwrap(bibliography.first)
+            XCTAssertEqual(entry.doi, "10.1234/data.1")
+            XCTAssertEqual(entry.occurrences.map(\.label), ["5", "17"])
+            XCTAssertEqual(entry.occurrences.first?.text.regions.count, 2)
+            XCTAssertEqual(information.citations?.flatMap(\.targets), [entry.id, entry.id])
+            XCTAssertEqual(information.grants?.map(\.identifier), ["12345"])
+            XCTAssertEqual(information.grants?.first?.evidence.count, 2)
+            XCTAssertEqual(information.disclosures?.filter { $0.kind == .funding && $0.status == .explicitlyNone }.count, 1)
+            let resource = information.resources?.first { $0.kind == .data }
+            XCTAssertEqual(resource?.identifier, "10.1234/data.1")
+            XCTAssertEqual(resource?.evidence.count, 4)
+            XCTAssertEqual(article.margins?.first { $0.kind == .boilerplate }?.region.pageIndex, 0)
+            let output = directory.appendingPathComponent("information.md")
+            try document.exportMarkdown(to: output, options: .init(parse: options))
+            let markdown = try String(contentsOf: output, encoding: .utf8)
+            XCTAssertTrue(markdown.contains("(#\(entry.id))"))
+            XCTAssertTrue(markdown.contains("We thank the reviewers."))
+            XCTAssertFalse(markdown.contains("Downloaded from"))
+            let parallel = try document.parseArticle(options: .init(useOCR: false, detectVisuals: false,
+                                                                    maxConcurrentPages: 2))
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            XCTAssertEqual(try encoder.encode(parallel.information), try encoder.encode(information))
+        }
+    }
+
+    func testBibliographyPreservesConflictingDOIsAndHangingEntries() throws {
+        let pdf = #"""
+        BT /F1 18 Tf 128 720 Td (Evidence for Bibliographic Boundaries) Tj ET
+        BT /F1 11 Tf 151 682 Td (Ada Smith \(0000-0002-1825-0097\)) Tj ET
+        BT /F1 15 Tf 72 601 Td (References) Tj ET
+        BT /F1 11 Tf 72 573 Td ([1] Smith, A. \(2020\). First title. 10.5555/ shared.) Tj ET
+        BT /F1 11 Tf 72 550 Td ([2] Clark, J. \(2021\). Second title. 10.5555/shared.) Tj ET
+        BT /F1 11 Tf 72 514 Td (Roe, J. An unnumbered entry in a journal with pages 523-) Tj ET
+        BT /F1 11 Tf 84 499 Td (568. PMLR, 2018.) Tj ET
+        BT /F1 11 Tf 72 475 Td (Sun, C. A second unnumbered work.) Tj ET
+        BT /F1 11 Tf 84 460 Td (Proceedings of Example Research, 2024.) Tj ET
+        BT /F1 18 Tf 72 380 Td (A. Supporting Evidence) Tj ET
+        BT /F1 11 Tf 72 358 Td (The appendix text follows the references.) Tj ET
+        """#
+        try withPDF(contents: [pdf]) { input, _ in
+            let document = try PaperDocument(url: input)
+            let article = try document.parseArticle(options: .init(useOCR: false, detectVisuals: false))
+            XCTAssertEqual(article.frontMatter?.authors?.first?.orcid, "0000-0002-1825-0097")
+            let entries = try XCTUnwrap(article.information?.bibliography)
+            XCTAssertEqual(entries.count, 4)
+            XCTAssertEqual(entries.prefix(2).map(\.doi), ["10.5555/shared", "10.5555/shared"])
+            XCTAssertTrue(entries.prefix(2).allSatisfy { $0.doiConflict == true })
+            XCTAssertEqual(entries[2].year, "2018")
+            XCTAssertEqual(entries[2].occurrences.first?.text.regions.count, 2)
+            XCTAssertEqual(entries[3].year, "2024")
+            XCTAssertEqual(article.sections?.last?.kind, .appendix)
+        }
+    }
+
+    func testDuplicateTextRequiresTheSameLocation() throws {
+        let first = try XCTUnwrap(TextLine(text: "A sentence may legitimately appear twice.",
+                                           bounds: CGRect(x: 72, y: 183, width: 310, height: 10)))
+        let second = try XCTUnwrap(TextLine(text: first.text, bounds: first.bounds.offsetBy(dx: 0, dy: 60)))
+        let layout = PageLayout(lines: [first, first, second], size: CGSize(width: 600, height: 800))
+        XCTAssertEqual(layout.blocks(visuals: [], firstPage: false).compactMap(\.text), [first.text, second.text])
+    }
+
     private func withPDF(contents: [String], pageExtras: [String] = [], fonts: [String] = ["Helvetica"],
                          extraObjects: [String] = [], information: String? = nil, xmp: String? = nil,
                          _ body: (URL, URL) throws -> Void) throws {

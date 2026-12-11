@@ -19,6 +19,7 @@ public struct PaperAuthor: Encodable {
     public let noteMarkers: [String]?
     public let isCorresponding: Bool?
     public let email: String?
+    public internal(set) var orcid: String? = nil
 }
 
 public struct PaperAffiliation: Encodable {
@@ -43,7 +44,8 @@ public struct PaperFrontMatter: Encodable {
 public enum PaperSectionKind: String, Encodable {
     case introduction, background, methods, results, discussion, limitations, conclusion
     case acknowledgements, funding, contributions, competingInterests, ethics, impactStatement
-    case availability, dataAvailability, codeAvailability, references, appendix, supplementaryMaterial
+    case availability, dataAvailability, codeAvailability, materialsAvailability
+    case consent, registration, aiUse, references, appendix, supplementaryMaterial
 }
 
 public struct PaperSection: Encodable {
@@ -130,6 +132,7 @@ public struct PaperArticle: Encodable {
     public let footnotes: [PaperText]?
     public let footnoteLinks: [PaperFootnoteLink]?
     public let margins: [PaperMargin]?
+    public let information: PaperInformation?
     public let pages: [PaperPageInfo]
     public let pageCount: Int
     public let ocrPageCount: Int
@@ -189,7 +192,7 @@ extension PaperSectionKind {
         case "limitations", "limitations and future work", "局限性": return .limitations
         case "conclusion", "conclusions", "conclusions and future work", "结论": return .conclusion
         case "acknowledgments", "acknowledgements", "acknowledgment", "acknowledgement", "致谢": return .acknowledgements
-        case "funding", "funding statement", "funding information", "financial support", "基金", "资助", "基金项目": return .funding
+        case "funding", "funding statement", "funding information", "financial support", "基金", "资助", "基金项目", "资助项目": return .funding
         case "author contributions", "author contribution", "contributions", "作者贡献": return .contributions
         case "competing interests", "conflict of interest", "conflicts of interest", "declaration of competing interest",
              "declaration of competing interests", "利益冲突": return .competingInterests
@@ -199,7 +202,13 @@ extension PaperSectionKind {
             return .availability
         case "data availability", "data availability statement", "数据可用性": return .dataAvailability
         case "code availability", "code availability statement", "代码可用性": return .codeAvailability
-        case "references", "bibliography", "参考文献": return .references
+        case "materials availability", "materials availability statement", "材料可用性": return .materialsAvailability
+        case "consent", "informed consent", "consent to participate", "consent for publication", "知情同意": return .consent
+        case "registration", "trial registration", "study registration", "preregistration", "pre-registration", "试验注册", "预注册":
+            return .registration
+        case "ai use disclosure", "use of generative ai", "generative ai statement", "ai use statement", "人工智能使用声明":
+            return .aiUse
+        case "references", "bibliography", "literature cited", "works cited", "参考文献", "引用文献": return .references
         case "supplement", "supplementary material", "supplementary materials", "supporting information", "补充材料":
             return .supplementaryMaterial
         case "附录": return .appendix
@@ -274,12 +283,14 @@ private func assembleArticle(_ pages: [PaperPage], front: PaperFrontMatter?, sou
     let errors = pages.compactMap { page in page.ocrError.map { (page.index, $0) } }
     let margins = pages.flatMap { $0.margins ?? [] }
     let links = notes.links
+    let information = PaperInformation(front: front, metadata: pdfMetadata, sections: sections, sidebar: sidebar,
+                                       footnotes: notes.texts, margins: margins, funding: funding)
     return PaperArticle(sourceFileName: sourceFileName, pdfMetadata: pdfMetadata,
                         frontMatter: front, sections: sections.isEmpty ? nil : sections,
                         funding: funding.isEmpty ? nil : funding, publicationSidebar: sidebar.isEmpty ? nil : sidebar,
                         footnotes: notes.texts.isEmpty ? nil : notes.texts,
                         footnoteLinks: links.isEmpty ? nil : links, margins: margins.isEmpty ? nil : margins,
-                        pages: pages.map(PaperPageInfo.init), pageCount: pages.count,
+                        information: information, pages: pages.map(PaperPageInfo.init), pageCount: pages.count,
                         ocrPageCount: pages.filter(\.usedOCR).count,
                         emptyPageCount: pages.filter { $0.blocks.isEmpty && ($0.index != 0 || front == nil) }.count,
                         ocrErrors: Dictionary(uniqueKeysWithValues: errors))
@@ -301,9 +312,14 @@ private func reflowAcrossBoundaries(_ pages: [PaperPage], title: String?)
 
     var precedingIndex: Int?
     var followsBody = false
+    var inBibliography = false
     for index in flow.indices {
         let kind = flow[index].block.kind
-        if kind == .heading { precedingIndex = nil }
+        if kind == .heading {
+            precedingIndex = nil
+            inBibliography = flow[index].block.text.flatMap(PaperSectionKind.fromHeading) == .references
+        }
+        if inBibliography { continue }
         guard kind == .paragraph, let current = flow[index].block.text else {
             if kind != .footnote { followsBody = false }
             continue
@@ -387,7 +403,7 @@ private func isFunding(_ text: String, in section: PaperSectionKind?) -> Bool {
     return fundingSignal.firstMatch(in: text, range: range) != nil || text.contains("基金")
 }
 
-private func fundingAwards(_ statement: String) -> [PaperAward] {
+func fundingAwards(_ statement: String) -> [PaperAward] {
     let range = NSRange(statement.startIndex..., in: statement)
     let lead = fundingLead.firstMatch(in: statement, range: range)
     let body = statement as NSString

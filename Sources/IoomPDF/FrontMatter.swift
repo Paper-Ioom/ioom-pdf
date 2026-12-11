@@ -12,6 +12,9 @@ private let explicitDOI = try! NSRegularExpression(
 private let markedAuthor = try! NSRegularExpression(
     pattern: #"((?:[\p{L}\p{M}.'’\-]+\s+){1,5}[\p{L}\p{M}.'’\-]+)\s*([1-9]\d?(?:\s*,\s*[1-9]\d?)*)\s*([*†‡§]*)"#
 )
+private let orcid = InformationText.pattern(
+    #"(?:https?://orcid\.org/|ORCID\s*:?\s*|\()?\b(\d{4}-\d{4}-\d{4}-\d{3}[\dX])\b\)?"#
+)
 private let authorName = try! NSRegularExpression(
     pattern: #"^\p{Lu}[\p{L}\p{M}.'’\-]*(?:\s+\p{Lu}[\p{L}\p{M}.'’\-]*){1,4}$"#
 )
@@ -230,7 +233,8 @@ extension PageLayout {
                     return value.contains(where: \.isWhitespace) ? nil : String(value)
                 }.first
             return PaperAuthor(name: name, affiliationMarkers: author.affiliationMarkers,
-                               noteMarkers: author.noteMarkers, isCorresponding: mentioned ? true : nil, email: email)
+                               noteMarkers: author.noteMarkers, isCorresponding: mentioned ? true : nil, email: email,
+                               orcid: author.orcid)
         }
         let abstract = abstractLines.isEmpty ? nil : PaperText(text: joinProse(abstractLines),
                                                                regions: content(abstractRows)?.regions ?? [])
@@ -267,7 +271,25 @@ extension PageLayout {
     }
 }
 
-private func authorNames(_ text: String) -> [PaperAuthor] {
+private func authorNames(_ raw: String) -> [PaperAuthor] {
+    let ids = InformationText.captures(orcid, in: raw, group: 1)
+    guard !ids.isEmpty else { return authorsWithoutORCID(raw) }
+    let text = orcid.stringByReplacingMatches(in: raw, range: fullRange(raw), withTemplate: "")
+        .trimmingCharacters(in: .whitespaces)
+    var authors = authorsWithoutORCID(text)
+    if authors.count == 1, ids.count == 1, validORCID(ids[0]) { authors[0].orcid = ids[0].uppercased() }
+    return authors
+}
+
+private func validORCID(_ id: String) -> Bool {
+    let digits = id.filter { $0 != "-" }
+    guard digits.count == 16 else { return false }
+    let total = digits.dropLast().compactMap(\.wholeNumberValue).reduce(0) { ($0 + $1) * 2 }
+    let check = (12 - total % 11) % 11
+    return digits.last.map(String.init)?.uppercased() == (check == 10 ? "X" : String(check))
+}
+
+private func authorsWithoutORCID(_ text: String) -> [PaperAuthor] {
     var remainder = text[...]
     var hanAuthors: [PaperAuthor] = []
     while let match = markedHanAuthor.firstMatch(in: text, range: NSRange(remainder.startIndex..., in: text)),

@@ -28,6 +28,7 @@ public struct PaperBlock: Encodable {
     public let footnoteMarker: String?
     let endsInSoftHyphen: Bool
     let startsArticle: Bool
+    let sourceLines: [TextLine]?
 
     private enum CodingKeys: String, CodingKey {
         case kind, bounds, text, headingLevel, captionBounds, tableRows, note, noteBounds
@@ -38,7 +39,8 @@ public struct PaperBlock: Encodable {
          headingLevel: Int? = nil, captionBounds: CGRect? = nil, tableRows: [[String]]? = nil,
          note: String? = nil, noteBounds: CGRect? = nil, endsInSoftHyphen: Bool = false,
          equationNumbers: [PaperEquationNumber]? = nil, algorithmLines: [PaperAlgorithmLine]? = nil,
-         table: PaperTable? = nil, footnoteMarker: String? = nil, startsArticle: Bool = false) {
+         table: PaperTable? = nil, footnoteMarker: String? = nil, startsArticle: Bool = false,
+         sourceLines: [TextLine]? = nil) {
         self.kind = kind
         self.bounds = bounds
         self.text = text
@@ -53,12 +55,13 @@ public struct PaperBlock: Encodable {
         self.table = table
         self.footnoteMarker = footnoteMarker
         self.startsArticle = startsArticle
+        self.sourceLines = sourceLines
     }
 }
 
 public struct PaperMargin: Encodable {
     public enum Kind: String, Encodable {
-        case header, footer, pageNumber
+        case header, footer, pageNumber, boilerplate
     }
 
     public let kind: Kind

@@ -1,0 +1,422 @@
+import CoreGraphics
+import Foundation
+
+public struct PaperRegion: Equatable, Encodable {
+    /// Zero-based PDF page index.
+    public let pageIndex: Int
+    /// Coordinates in points from the top left of the upright, visible page.
+    public let bounds: CGRect
+}
+
+public struct PaperText: Encodable {
+    public let text: String
+    public let regions: [PaperRegion]
+}
+
+public struct PaperAuthor: Encodable {
+    public let name: String
+    public let affiliationMarkers: [String]?
+    public let noteMarkers: [String]?
+    public let isCorresponding: Bool?
+    public let email: String?
+}
+
+public struct PaperAffiliation: Encodable {
+    public let marker: String?
+    public let name: PaperText
+}
+
+public struct PaperFrontMatter: Encodable {
+    public let title: PaperText?
+    public let doi: PaperText?
+    public let byline: PaperText?
+    public let authors: [PaperAuthor]?
+    public let affiliations: [PaperAffiliation]?
+    public let authorNotes: PaperText?
+    public let correspondence: PaperText?
+    public let publication: PaperText?
+    public let abstract: PaperText?
+    public let keywords: PaperText?
+    public let abstractHeading: String?
+}
+
+public enum PaperSectionKind: String, Encodable {
+    case introduction, background, methods, results, discussion, limitations, conclusion
+    case acknowledgements, funding, contributions, competingInterests, ethics, impactStatement
+    case availability, dataAvailability, codeAvailability, references, appendix, supplementaryMaterial
+}
+
+public struct PaperSection: Encodable {
+    /// Unlabelled text and unrecognized headings can still be displayed in reading order.
+    public let kind: PaperSectionKind?
+    public let heading: PaperText?
+    public let level: Int?
+    /// Marks a new article title in a PDF containing several article excerpts.
+    public let startsArticle: Bool?
+    public let blocks: [PaperArticleBlock]?
+}
+
+public struct PaperArticleBlock: Encodable {
+    public let block: PaperBlock
+    public let region: PaperRegion
+    /// The first region locates the block. A following region can supply a word continued across a column or page.
+    public let regions: [PaperRegion]
+    /// An anchor is present when a visible label unambiguously identifies this object.
+    public let identifier: String?
+    public let references: [PaperReference]?
+}
+
+public struct PaperReference: Encodable {
+    public let target: String
+    /// A UTF-16 range within the containing block's text.
+    public let range: NSRange
+    public let note: PaperFootnoteReference?
+
+    init(target: String, range: NSRange, note: PaperFootnoteReference? = nil) {
+        self.target = target
+        self.range = range
+        self.note = note
+    }
+}
+
+public struct PaperFootnoteReference: Encodable {
+    public let marker: String
+    public let identifier: String
+}
+
+public struct PaperFootnoteLink: Encodable {
+    /// The index into the article's footnotes array.
+    public let index: Int
+    public let identifier: String
+    public let marker: String
+    public let backlinks: [String]
+}
+
+public struct PaperFunding: Encodable {
+    public let statement: PaperText
+    public let awards: [PaperAward]?
+}
+
+public struct PaperAward: Encodable {
+    public let source: String?
+    public let identifiers: [String]?
+    public let program: String?
+}
+
+public struct PaperPageInfo: Encodable {
+    public let index: Int
+    public let size: CGSize
+    public let usedOCR: Bool
+    public let ocrError: String?
+    public let readingBands: [PageReadingBand]
+
+    init(_ page: PaperPage) {
+        index = page.index
+        size = page.size
+        usedOCR = page.usedOCR
+        ocrError = page.ocrError
+        readingBands = page.readingBands
+    }
+}
+
+public struct PaperArticle: Encodable {
+    public let schemaVersion = 1
+    public let sourceFileName: String
+    public let pdfMetadata: PaperPDFMetadata?
+    public let frontMatter: PaperFrontMatter?
+    public let sections: [PaperSection]?
+    public let funding: [PaperFunding]?
+    public let publicationSidebar: [PaperText]?
+    public let footnotes: [PaperText]?
+    public let footnoteLinks: [PaperFootnoteLink]?
+    public let margins: [PaperMargin]?
+    public let pages: [PaperPageInfo]
+    public let pageCount: Int
+    public let ocrPageCount: Int
+    public let emptyPageCount: Int
+    /// OCR errors keyed by zero-based page index.
+    public let ocrErrors: [Int: String]
+    public fileprivate(set) var formulas: PaperFormulas? = nil
+}
+
+extension PaperDocument {
+    /// Assembles article structure from text boxes. Visual assets can be rendered afterward.
+    public func parseArticle(options: ParseOptions = .init(), formulaOCR: FormulaOCR? = nil) throws -> PaperArticle {
+        let pages = try readArticlePages(options: options)
+        var article = assembleArticle(pages.map(\.page), front: pages.first?.frontMatter,
+                                      sourceFileName: url.lastPathComponent, pdfMetadata: pdfMetadata)
+        if let formulaOCR {
+            let request = FormulaOCRRequest(document: url, article: article)
+            let recognized = try formulaOCR.recognize(request: request)
+            article.formulas = PaperFormulas(request: request, result: recognized)
+        }
+        return article
+    }
+}
+
+private let objectLabel = try! NSRegularExpression(
+    pattern: #"\b(Fig(?:ure)?\.?|Table|Algorithm)\s+([A-Z]?\d+(?:\.\d+)*[a-z]?|[IVXLCDM]+)(?![\p{L}\d])|(图|表|算法)\s*(\d+(?:\.\d+)*[a-z]?)(?![a-z\d])"#,
+    options: .caseInsensitive
+)
+private let fundingSignal = try! NSRegularExpression(
+    pattern: #"\b(?:(?:support(?:ed)?|fund(?:ed|ing)|financ(?:ed|ing))\s+(?:(?:in\s+part|partially|financially)\s+)?(?:by|from)|(?:under|through)\s+(?:the\s+)?(?:grant|award|contract)s?\b)"#,
+    options: .caseInsensitive
+)
+private let fundingLead = try! NSRegularExpression(
+    pattern: #"^.*?\b(?:support(?:ed)?|fund(?:ed|ing)|financ(?:ed|ing))\s+(?:(?:in\s+part|partially|financially)\s+)?(?:by|from)\s+"#,
+    options: .caseInsensitive
+)
+private let awardPattern = try! NSRegularExpression(
+    pattern: #"\b(?:under\s+)?(?:grant|award|contract)s?(?:\s+(?:numbers?|nos?\.?))?\s*[:#]?\s+([A-Z0-9/-]*\d[A-Z0-9/-]*(?:\s*(?:,|\band\b)\s*[A-Z0-9/-]*\d[A-Z0-9/-]*)*)"#,
+    options: .caseInsensitive
+)
+private let awardID = try! NSRegularExpression(pattern: #"\b[A-Z0-9/-]*\d[A-Z0-9/-]*\b"#, options: .caseInsensitive)
+
+extension PaperSectionKind {
+    static func fromHeading(_ text: String) -> PaperSectionKind? {
+        let bare = text.replacingOccurrences(of: #"^(?:\d+(?:\.\d+)*\.?)\s+"#, with: "", options: .regularExpression)
+            .lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " :."))
+        if bare.range(of: #"^appendix\b"#, options: .regularExpression) != nil
+            || text.range(of: #"^[A-Z](?:\.\d+)*\.\s+\p{Lu}\p{L}{2,}\b[^,]*$"#, options: .regularExpression) != nil {
+            return .appendix
+        }
+        switch bare {
+        case "introduction", "引言", "绪论": return .introduction
+        case "background", "related work", "preliminaries", "literature review", "相关工作", "背景": return .background
+        case "method", "methods", "methodology", "materials and methods", "experimental setup", "方法", "材料与方法": return .methods
+        case "results", "experiments", "experimental results", "evaluation", "结果", "实验": return .results
+        case "discussion", "results and discussion", "讨论": return .discussion
+        case "limitations", "limitations and future work", "局限性": return .limitations
+        case "conclusion", "conclusions", "conclusions and future work", "结论": return .conclusion
+        case "acknowledgments", "acknowledgements", "acknowledgment", "acknowledgement", "致谢": return .acknowledgements
+        case "funding", "funding statement", "funding information", "financial support", "基金", "资助", "基金项目": return .funding
+        case "author contributions", "author contribution", "contributions", "作者贡献": return .contributions
+        case "competing interests", "conflict of interest", "conflicts of interest", "declaration of competing interest",
+             "declaration of competing interests", "利益冲突": return .competingInterests
+        case "ethics", "ethics statement", "ethics approval", "ethical considerations", "伦理声明": return .ethics
+        case "impact statement", "broader impact", "broader impacts", "社会影响": return .impactStatement
+        case "availability", "data and code availability", "code and data availability", "availability of data and materials":
+            return .availability
+        case "data availability", "data availability statement", "数据可用性": return .dataAvailability
+        case "code availability", "code availability statement", "代码可用性": return .codeAvailability
+        case "references", "bibliography", "参考文献": return .references
+        case "supplement", "supplementary material", "supplementary materials", "supporting information", "补充材料":
+            return .supplementaryMaterial
+        case "附录": return .appendix
+        default: return nil
+        }
+    }
+}
+
+private func assembleArticle(_ pages: [PaperPage], front: PaperFrontMatter?, sourceFileName: String,
+                             pdfMetadata: PaperPDFMetadata?) -> PaperArticle {
+    var labelCounts: [String: Int] = [:]
+    for page in pages {
+        for block in page.blocks {
+            if let id = visualID(block) { labelCounts[id, default: 0] += 1 }
+        }
+    }
+    var sections: [PaperSection] = []
+    var funding: [PaperFunding] = []
+    var sidebar: [PaperText] = []
+    var notes = ArticleFootnotes(pages: pages)
+    var heading: PaperText?
+    var level: Int?
+    var startsArticle: Bool?
+    var sectionKind: PaperSectionKind?
+    var blocks: [PaperArticleBlock] = []
+
+    func flush() {
+        guard heading != nil || !blocks.isEmpty else { return }
+        sections.append(PaperSection(kind: sectionKind, heading: heading, level: level, startsArticle: startsArticle,
+                                     blocks: blocks.isEmpty ? nil : blocks))
+        blocks.removeAll(keepingCapacity: true)
+    }
+
+    for (block, regions) in reflowAcrossBoundaries(pages, title: front?.title?.text) {
+        let region = regions[0]
+        let text = block.text.map { PaperText(text: $0, regions: regions) }
+        if block.kind == .heading, let text {
+            flush()
+            heading = text
+            level = block.headingLevel
+            startsArticle = block.startsArticle ? true : nil
+            sectionKind = PaperSectionKind.fromHeading(text.text)
+            continue
+        }
+        if block.kind == .footnote { continue }
+        let id = visualID(block).flatMap { labelCounts[$0] == 1 ? $0 : nil }
+        var references: [PaperReference] = []
+        if block.kind == .paragraph, let text, sectionKind != .references {
+            let value = text.text
+            for match in objectLabel.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
+                if let key = visualID(match, in: value), labelCounts[key] == 1 {
+                    references.append(PaperReference(target: key, range: match.range))
+                }
+            }
+        }
+        if let text, (block.kind == .paragraph && sectionKind != .references) || block.kind == .byline {
+            references += notes.references(in: text, byline: block.kind == .byline)
+        }
+        if let text, (block.kind == .paragraph && sectionKind != .references) || block.kind == .sidebar,
+           isFunding(text.text, in: sectionKind) {
+            let awards = fundingAwards(text.text)
+            funding.append(PaperFunding(statement: text, awards: awards.isEmpty ? nil : awards))
+        }
+        if block.kind == .sidebar, let text {
+            sidebar.append(text)
+            continue
+        }
+        blocks.append(PaperArticleBlock(block: block, region: region, regions: regions, identifier: id,
+                                        references: references.isEmpty ? nil : references))
+    }
+    flush()
+    let errors = pages.compactMap { page in page.ocrError.map { (page.index, $0) } }
+    let margins = pages.flatMap { $0.margins ?? [] }
+    let links = notes.links
+    return PaperArticle(sourceFileName: sourceFileName, pdfMetadata: pdfMetadata,
+                        frontMatter: front, sections: sections.isEmpty ? nil : sections,
+                        funding: funding.isEmpty ? nil : funding, publicationSidebar: sidebar.isEmpty ? nil : sidebar,
+                        footnotes: notes.texts.isEmpty ? nil : notes.texts,
+                        footnoteLinks: links.isEmpty ? nil : links, margins: margins.isEmpty ? nil : margins,
+                        pages: pages.map(PaperPageInfo.init), pageCount: pages.count,
+                        ocrPageCount: pages.filter(\.usedOCR).count,
+                        emptyPageCount: pages.filter { $0.blocks.isEmpty && ($0.index != 0 || front == nil) }.count,
+                        ocrErrors: Dictionary(uniqueKeysWithValues: errors))
+}
+
+private func reflowAcrossBoundaries(_ pages: [PaperPage], title: String?)
+    -> [(block: PaperBlock, regions: [PaperRegion])] {
+    var flow = pages.flatMap { page in
+        page.blocks.map { block in (block: block, regions: [PaperRegion(pageIndex: page.index, bounds: block.bounds)]) }
+    }
+    let hasHyphens = flow.contains { item in
+        item.block.kind == .paragraph && (item.block.endsInSoftHyphen
+            || item.block.text?.hasSuffix("-") == true || item.block.text?.hasSuffix("‐") == true)
+    }
+    var words = hasHyphens ? flow.compactMap { $0.block.text } : []
+    if hasHyphens, let title { words.append(title) }
+    let reflow = hasHyphens ? WordReflow(words) : nil
+    let heights = pages.map(\.size.height)
+
+    var precedingIndex: Int?
+    var followsBody = false
+    for index in flow.indices {
+        let kind = flow[index].block.kind
+        if kind == .heading { precedingIndex = nil }
+        guard kind == .paragraph, let current = flow[index].block.text else {
+            if kind != .footnote { followsBody = false }
+            continue
+        }
+        let wasFollowingBody = followsBody
+        followsBody = true
+        let priorIndex = precedingIndex
+        precedingIndex = index
+        guard let before = priorIndex, let prior = flow[before].block.text else { continue }
+        let previous = flow[before].regions.last!
+        let next = flow[index].regions[0]
+        let nextPage = next.pageIndex == previous.pageIndex + 1
+        let nextColumn = next.pageIndex == previous.pageIndex
+            && next.bounds.minX - previous.bounds.minX > 100
+            && next.bounds.minY + 20 < previous.bounds.minY
+        guard nextPage || nextColumn else { continue }
+        let hasContinuation = nextPage && wasFollowingBody
+            && continuesParagraph(prior, current, previous: previous.bounds, next: next.bounds,
+                                  previousHeight: heights[previous.pageIndex], nextHeight: heights[next.pageIndex])
+        let soft = flow[before].block.endsInSoftHyphen
+        let repaired = reflow?.repair(prior, next: current, soft: soft, requireEvidence: true)
+        if hasContinuation, repaired != nil || (!soft && !prior.hasSuffix("-") && !prior.hasSuffix("‐")) {
+            let joined = repaired.map { parts in
+                let remainder = parts.next.trimmingCharacters(in: .whitespacesAndNewlines)
+                return remainder.isEmpty ? parts.previous : parts.previous + " " + remainder
+            } ?? prior + " " + current
+            flow[before].block = PaperBlock(.paragraph, bounds: flow[before].block.bounds, text: joined,
+                                            endsInSoftHyphen: flow[index].block.endsInSoftHyphen)
+            flow[before].regions.append(next)
+            flow[index].block = PaperBlock(.paragraph, bounds: next.bounds, text: "")
+            precedingIndex = before
+            continue
+        }
+        guard let repaired else { continue }
+        flow[before].block = PaperBlock(.paragraph, bounds: flow[before].block.bounds, text: repaired.previous)
+        flow[before].regions.append(next)
+        let remainder = repaired.next.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextLineContinues = flow[index].block.endsInSoftHyphen
+        flow[index].block = PaperBlock(.paragraph, bounds: next.bounds, text: remainder,
+                                       endsInSoftHyphen: nextLineContinues)
+    }
+    return flow.filter { $0.block.kind != .paragraph || $0.block.text?.isEmpty == false }
+}
+
+private func continuesParagraph(_ previousText: String, _ nextText: String, previous: CGRect, next: CGRect,
+                                previousHeight: CGFloat, nextHeight: CGFloat) -> Bool {
+    guard previous.maxY >= previousHeight * 0.72, next.minY <= nextHeight * 0.30,
+          previous.width > 0, (0.72...1.28).contains(next.width / previous.width),
+          nextText.first?.isLowercase == true,
+          let ending = previousText.last(where: { !"\"'”’)]}⁰¹²³⁴⁵⁶⁷⁸⁹".contains($0) }),
+          !".!?。！？:".contains(ending) else { return false }
+    return true
+}
+
+private func visualID(_ block: PaperBlock) -> String? {
+    guard [.figure, .table, .algorithm].contains(block.kind), let text = block.text,
+          let match = objectLabel.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+          match.range.location == 0 else { return nil }
+    return visualID(match, in: text)
+}
+
+private func visualID(_ match: NSTextCheckingResult, in text: String) -> String? {
+    let chinese = match.range(at: 1).location == NSNotFound
+    guard let label = Range(match.range(at: chinese ? 3 : 1), in: text),
+          let number = Range(match.range(at: chinese ? 4 : 2), in: text) else { return nil }
+    let kind: String
+    switch text[label].lowercased() {
+    case "表", "table": kind = "table"
+    case "算法", "algorithm": kind = "algorithm"
+    default: kind = "figure"
+    }
+    return kind + "-" + text[number].lowercased()
+}
+
+private func isFunding(_ text: String, in section: PaperSectionKind?) -> Bool {
+    if section == .funding { return true }
+    if text.range(of: #"^(?:(?:[*∗†‡§]\s*)?(?:Funding|基金项目|资助项目)\s*[:：]|This (?:work|research|study) (?:was|is|has been) (?:partially )?(?:supported|funded)\b)"#,
+                  options: [.regularExpression, .caseInsensitive]) != nil { return true }
+    guard section == .acknowledgements else { return false }
+    let range = NSRange(text.startIndex..., in: text)
+    return fundingSignal.firstMatch(in: text, range: range) != nil || text.contains("基金")
+}
+
+private func fundingAwards(_ statement: String) -> [PaperAward] {
+    let range = NSRange(statement.startIndex..., in: statement)
+    let lead = fundingLead.firstMatch(in: statement, range: range)
+    let body = statement as NSString
+    let clean = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;.:"))
+    func sourceName(_ start: Int, _ end: Int) -> String? {
+        guard start < end else { return nil }
+        let value = body.substring(with: NSRange(location: start, length: end - start))
+            .trimmingCharacters(in: clean)
+            .replacingOccurrences(of: #"^(?:and\s+|the\s+)"#, with: "", options: [.regularExpression, .caseInsensitive])
+        return value.isEmpty ? nil : value
+    }
+
+    var start = lead.map { NSMaxRange($0.range) } ?? 0
+    var awards: [PaperAward] = []
+    for match in awardPattern.matches(in: statement, range: range) where match.range.location >= start {
+        let identifiers = awardID.matches(in: statement, range: match.range(at: 1))
+            .map { body.substring(with: $0.range) }
+        awards.append(PaperAward(source: sourceName(start, match.range.location),
+                                 identifiers: identifiers.isEmpty ? nil : identifiers, program: nil))
+        start = NSMaxRange(match.range)
+    }
+    if let remainder = sourceName(start, body.length), lead != nil || !awards.isEmpty,
+       remainder.count <= 180, !remainder.contains(". ") {
+        let parts = remainder.components(separatedBy: " through ")
+        if parts.count == 2 {
+            awards.append(PaperAward(source: parts[0], identifiers: nil, program: parts[1]))
+        } else if awards.isEmpty {
+            awards.append(PaperAward(source: remainder, identifiers: nil, program: nil))
+        }
+    }
+    return awards
+}

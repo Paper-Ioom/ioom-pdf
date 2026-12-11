@@ -3,6 +3,7 @@ import Foundation
 
 private let abstractLabel = try! NSRegularExpression(pattern: #"^(Abstract|摘\s*要|Résumé)(?:\s*[:：.—–]\s*|\s+|$)"#,
                                                       options: .caseInsensitive)
+private let bylineLead = InformationText.pattern(#"^(?:by|par)\s*:?$"#)
 private let keywordsLabel = try! NSRegularExpression(pattern: #"^(?:Key\s*words|Index Terms|关\s*键\s*词)\s*[:：.—–]"#,
                                                       options: .caseInsensitive)
 private let explicitDOI = try! NSRegularExpression(
@@ -55,7 +56,7 @@ struct FrontMatterExtraction {
 }
 
 extension PageLayout {
-    func recognizeFrontMatter() -> FrontMatterExtraction? {
+    func recognizeFrontMatter(metadataTitle: String? = nil, metadataAuthor: String? = nil) -> FrontMatterExtraction? {
         let top = lines.indices.filter { lines[$0].bounds.minY < size.height * 0.49 }
         let abstractIndex = top.first { index in matches(abstractLabel, lines[index].text) }
         let titleLimit = abstractIndex.map { lines[$0].bounds.minY - 4 } ?? size.height * 0.38
@@ -95,10 +96,20 @@ extension PageLayout {
         var byline = Byline()
         var inlineAffiliations: [Int] = []
         var inlineCorrespondence: Int?
+        var bylineLeadRow: Int?
+        if let archived = archivedByline(in: top, title: metadataTitle, author: metadataAuthor) {
+            titleRows = [archived.title]
+            byline = archived.byline
+        } else if titleRows.isEmpty, let abstractIndex,
+                  let introduced = introducedByline(in: top, before: abstractIndex) {
+            titleRows = [introduced.title]
+            byline = introduced.byline
+            bylineLeadRow = introduced.lead
+        }
         if let last = titleRows.last {
             let titleEnd = lines[last].bounds.maxY
             let limit = abstractIndex.map { lines[$0].bounds.minY } ?? titleEnd + min(132, size.height * 0.20)
-            byline = recognizeByline(below: titleEnd, above: limit)
+            if byline.authors.isEmpty { byline = recognizeByline(below: titleEnd, above: limit) }
             for index in top where lines[index].bounds.minY > titleEnd + 2 && lines[index].bounds.maxY < limit {
                 let line = lines[index]
                 guard !byline.rows.contains(where: { $0.bounds.intersects(line.bounds) }) else { continue }
@@ -213,7 +224,7 @@ extension PageLayout {
             return matches(explicitDOI, lines[index].text)
         }
         let used = titleRows + inlineAffiliations + abstractRows + keywordRows + notes + publication
-            + numberedAffiliationRows + [doiIndex, inlineCorrespondence].compactMap { $0 }
+            + numberedAffiliationRows + [doiIndex, inlineCorrespondence, bylineLeadRow].compactMap { $0 }
         guard !used.isEmpty || !byline.rows.isEmpty else { return nil }
         func content(_ indices: [Int]) -> PaperText? {
             guard !indices.isEmpty else { return nil }
@@ -308,6 +319,41 @@ extension PageLayout {
     private struct Byline {
         var authors: [PaperAuthor] = []
         var rows: [TextLine] = []
+    }
+
+    private func archivedByline(in top: [Int], title: String?, author: String?) -> (title: Int, byline: Byline)? {
+        guard let title, let author, title.count >= 6, !author.isEmpty else { return nil }
+        func key(_ value: String) -> String {
+            InformationText.identity(value.precomposedStringWithCompatibilityMapping)
+        }
+        let titleKey = key(title)
+        let authorKey = key(author)
+        for index in top.dropFirst() where key(lines[index].text) == titleKey {
+            guard index + 1 < lines.count, PublicationInformation.isArchiveImprint(lines[index + 1].text) else { continue }
+            let row = lines[index - 1]
+            guard key(row.text) == authorKey,
+                  abs(row.bounds.minX - lines[index].bounds.minX) < 12 else { continue }
+            let authors = authorNames(row.text)
+            if !authors.isEmpty { return (index, Byline(authors: authors, rows: [row])) }
+        }
+        return nil
+    }
+
+    private func introducedByline(in top: [Int], before abstract: Int)
+        -> (title: Int, lead: Int, byline: Byline)? {
+        for index in top.dropFirst() where index + 1 < abstract && matches(bylineLead, lines[index].text) {
+            let title = lines[index - 1]
+            let lead = lines[index]
+            let row = lines[index + 1]
+            guard (6...160).contains(title.text.count),
+                  title.bounds.height >= row.bounds.height * 1.15,
+                  lines[abstract].bounds.minY - row.bounds.maxY < bodyHeight * 5,
+                  [title, lead, row].allSatisfy({ abs($0.bounds.midX - size.width / 2) < size.width * 0.12 })
+            else { continue }
+            let authors = authorNames(row.text)
+            if !authors.isEmpty { return (index - 1, index, Byline(authors: authors, rows: [row])) }
+        }
+        return nil
     }
 
     private func recognizeByline(below start: CGFloat, above end: CGFloat) -> Byline {

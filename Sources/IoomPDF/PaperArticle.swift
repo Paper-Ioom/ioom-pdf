@@ -145,9 +145,10 @@ public struct PaperArticle: Encodable {
 extension PaperDocument {
     /// Assembles article structure from text boxes. Visual assets can be rendered afterward.
     public func parseArticle(options: ParseOptions = .init(), formulaOCR: FormulaOCR? = nil) throws -> PaperArticle {
-        let pages = try readArticlePages(options: options)
+        let metadata = pdfMetadata
+        let pages = try readArticlePages(options: options, metadata: metadata)
         var article = assembleArticle(pages.map(\.page), front: pages.first?.frontMatter,
-                                      sourceFileName: url.lastPathComponent, pdfMetadata: pdfMetadata)
+                                      sourceFileName: url.lastPathComponent, pdfMetadata: metadata)
         if let formulaOCR {
             let request = FormulaOCRRequest(document: url, article: article)
             let recognized = try formulaOCR.recognize(request: request)

@@ -991,6 +991,147 @@ final class IoomPDFTests: XCTestCase {
         }
     }
 
+    func testPublicationImprintsUsePagePositionAndCitationStructure() {
+        func block(_ text: String, y: CGFloat) -> PaperArticleBlock {
+            let bounds = CGRect(x: 60, y: y, width: 460, height: 10)
+            let region = PaperRegion(pageIndex: 0, bounds: bounds)
+            return PaperArticleBlock(block: PaperBlock(.paragraph, bounds: bounds, text: text),
+                                     region: region, regions: [region], identifier: nil, references: nil)
+        }
+        let body = PaperSection(kind: .introduction, heading: nil, level: 1, startsArticle: nil, blocks: [
+            block("13th Conference on Unrelated Research (UR 2016), Paris.", y: 320),
+            block("24th Annual Conference on Document Analysis (DA 2024), Singapore.", y: 748),
+        ])
+        let header = PaperSection(kind: nil, heading: nil, level: nil, startsArticle: nil, blocks: [
+            block("计算机科学与应用 2025 年 第 9 卷 第 2 期：40−53", y: 45),
+        ])
+        let footer = PaperMargin(kind: .footer, text: "Martin et al. Example Science 2025;9:e183. DOI: 10.5555/article.183",
+                                 region: PaperRegion(pageIndex: 0, bounds: CGRect(x: 60, y: 753, width: 450, height: 10)))
+        let size = CGSize(width: 600, height: 800)
+        let conference = PublicationInformation.parse(front: nil, metadata: nil, sidebar: [], margins: [],
+                                                      sections: [body], articleIndices: [0], firstPageSize: size)
+        XCTAssertEqual(conference.filter { $0.kind == .conference }.map(\.value),
+                       ["24th Annual Conference on Document Analysis"])
+        XCTAssertEqual(conference.first { $0.kind == .year }?.value, "2024")
+        let journal = PublicationInformation.parse(front: nil, metadata: nil, sidebar: [], margins: [],
+                                                   sections: [header], articleIndices: [0], firstPageSize: size)
+        XCTAssertEqual(journal.first { $0.kind == .journal }?.value, "计算机科学与应用")
+        XCTAssertEqual(journal.first { $0.kind == .issue }?.value, "2")
+        XCTAssertEqual(journal.first { $0.kind == .pages }?.value, "40−53")
+        let translated = PaperSection(kind: nil, heading: nil, level: nil, startsArticle: nil, blocks: [
+            block("学术研究 9（2）：40-53,2025 Journal of Academic Studies", y: 45),
+        ])
+        let bilingual = PublicationInformation.parse(front: nil, metadata: nil, sidebar: [], margins: [],
+                                                     sections: [translated], articleIndices: [0], firstPageSize: size)
+        XCTAssertEqual(bilingual.first { $0.kind == .journal }?.value, "学术研究")
+        XCTAssertEqual(bilingual.first { $0.kind == .year }?.value, "2025")
+        let running = PublicationInformation.parse(front: nil, metadata: nil, sidebar: [], margins: [footer],
+                                                   sections: [], articleIndices: [], firstPageSize: size)
+        XCTAssertEqual(running.first { $0.kind == .journal }?.value, "Example Science")
+        XCTAssertEqual(running.first { $0.kind == .articleNumber }?.value, "e183")
+        XCTAssertEqual(running.first { $0.kind == .journal }?.evidence.first?.regions, [footer.region])
+    }
+
+    func testFundingIdentifiersKeepBilingualEvidenceAndDistinguishFunders() {
+        func block(_ text: String, y: CGFloat) -> PaperArticleBlock {
+            let bounds = CGRect(x: 65, y: y, width: 450, height: 9)
+            let region = PaperRegion(pageIndex: 0, bounds: bounds)
+            return PaperArticleBlock(block: PaperBlock(.paragraph, bounds: bounds, text: text),
+                                     region: region, regions: [region], identifier: nil, references: nil)
+        }
+        let section = PaperSection(kind: nil, heading: nil, level: nil, startsArticle: nil, blocks: [
+            block("收稿日期：2025-01-01；基金项目：国家自然科学基金（批准号：６２３７６１０３、62132702）；地方重点项目（项目编号：AB2025-", y: 155),
+            block("CD007）；另一基金（62376103）；数据基金（NCT12345678）；技术基金（2025）", y: 166),
+            block("This work was supported by the National Natural Science Foundation of China (62376103, 62132702).", y: 202),
+        ])
+        let result = ResearchStatements.parse(sections: [section], articleIndices: [0], front: nil,
+                                              sidebar: [], footnotes: [], funding: [], bibliography: [])
+        XCTAssertEqual(result.grants.map(\.identifier), ["62376103", "62132702", "AB2025-CD007", "62376103"])
+        XCTAssertEqual(result.grants[0].funder, "国家自然科学基金")
+        XCTAssertEqual(result.grants[0].evidence.count, 2)
+        XCTAssertEqual(result.grants[0].evidence[0].regions.count, 2)
+        XCTAssertEqual(result.grants.last?.funder, "另一基金")
+    }
+
+    func testBilingualGrantCanCorroborateAnAmbiguousIdentifier() {
+        let region = PaperRegion(pageIndex: 0, bounds: CGRect(x: 60, y: 610, width: 450, height: 12))
+        let chinese = PaperText(text: "基金项目：科技创新2030—新一代人工智能重大项目（2023ZD12O4567）", regions: [region])
+        let english = PaperText(text: "This work was supported by the 2030 National Key AI Program of China (2023ZD1204567).",
+                                regions: [region])
+        let alone = ResearchStatements.parse(sections: [], articleIndices: [], front: nil, sidebar: [chinese],
+                                             footnotes: [], funding: [], bibliography: [])
+        XCTAssertEqual(alone.grants.map(\.identifier), ["2023ZD12O4567"])
+        let bilingual = ResearchStatements.parse(sections: [], articleIndices: [], front: nil, sidebar: [chinese, english],
+                                                 footnotes: [], funding: [], bibliography: [])
+        XCTAssertEqual(bilingual.grants.map(\.identifier), ["2023ZD1204567"])
+        XCTAssertEqual(bilingual.grants.first?.funder, "科技创新2030—新一代人工智能重大项目")
+        XCTAssertEqual(Set(bilingual.grants.flatMap(\.evidence).map(\.text)), Set([chinese.text, english.text]))
+    }
+
+    func testGrantAgreementAndSupportingFoundationKeepTheirOwnIdentifiers() {
+        let statement = PaperText(
+            text: "This work was supported by the Data Science Academy (grant agreement 2025-1225), "
+                + "which is funded by the Example Foundation (EF25SA1234567).",
+            regions: []
+        )
+        let parsed = ResearchStatements.parse(sections: [], articleIndices: [], front: nil, sidebar: [statement],
+                                              footnotes: [], funding: [], bibliography: [])
+        XCTAssertEqual(parsed.grants.map(\.identifier), ["2025-1225", "EF25SA1234567"])
+        XCTAssertEqual(parsed.grants.map(\.funder), ["Data Science Academy", "Example Foundation"])
+    }
+
+    func testAcknowledgementsCanCarryGrantIdentifiersAcrossColumns() {
+        func block(_ text: String, x: CGFloat, y: CGFloat) -> PaperArticleBlock {
+            let bounds = CGRect(x: x, y: y, width: 210, height: 12)
+            let region = PaperRegion(pageIndex: 2, bounds: bounds)
+            return PaperArticleBlock(block: PaperBlock(.paragraph, bounds: bounds, text: text),
+                                     region: region, regions: [region], identifier: nil, references: nil)
+        }
+        let section = PaperSection(kind: .acknowledgements, heading: nil, level: 2, startsArticle: nil, blocks: [
+            block("We are grateful to our collaborators. This meeting was supported by the Delta Institute", x: 60, y: 700),
+            block("(R24AG123456), the Rain and Sun Foundation, and the Grove Foundation (45781). We thank the reviewers.",
+                  x: 340, y: 75),
+        ])
+        let result = ResearchStatements.parse(sections: [section], articleIndices: [0], front: nil,
+                                              sidebar: [], footnotes: [], funding: [], bibliography: [])
+        XCTAssertEqual(result.grants.map(\.identifier), ["R24AG123456", "45781"])
+        XCTAssertEqual(result.grants.map(\.funder), ["Delta Institute", "Grove Foundation"])
+        XCTAssertEqual(result.grants.first?.evidence.first?.regions.map { $0.bounds.minX }, [60, 340])
+    }
+
+    func testArchiveAndIntroducedBylinesUsePrintedNames() throws {
+        func line(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) throws -> TextLine {
+            try XCTUnwrap(TextLine(text: text, bounds: CGRect(x: x, y: y, width: width, height: height)))
+        }
+        let size = CGSize(width: 600, height: 800)
+        let cover = try [
+            line("REVUE DE STATISTIQUE", x: 160, y: 115, width: 280, height: 23),
+            line("A. B. MARTIN", x: 75, y: 282, width: 75, height: 12),
+            line("Études de classification", x: 75, y: 307, width: 155, height: 12),
+            line("Revue de statistique, tome 14 (1980), p. 12-18", x: 75, y: 328, width: 240, height: 9),
+        ]
+        let layout = PageLayout(lines: cover, size: size)
+        let archive = try XCTUnwrap(layout.recognizeFrontMatter(metadataTitle: "Études de classification",
+                                                                metadataAuthor: "A. B. Martin")?.front)
+        XCTAssertEqual(archive.title?.text, "Études de classification")
+        XCTAssertEqual(archive.authors?.map(\.name), ["A. B. MARTIN"])
+        XCTAssertEqual(archive.byline?.regions.first?.bounds.minY, 282)
+        XCTAssertNil(layout.recognizeFrontMatter(metadataTitle: "Études de classification",
+                                                 metadataAuthor: "Someone Else")?.front.authors)
+
+        let firstPage = try [
+            line("ÉTUDES DE CLASSIFICATION", x: 190, y: 145, width: 220, height: 14),
+            line("par", x: 291, y: 170, width: 18, height: 9),
+            line("A. B. MARTIN 1", x: 258, y: 188, width: 84, height: 9),
+            line("RÉSUMÉ", x: 70, y: 214, width: 48, height: 9),
+            line("Ce texte contient le résumé de cette étude.", x: 70, y: 227, width: 260, height: 10),
+        ]
+        let front = try XCTUnwrap(PageLayout(lines: firstPage, size: size).recognizeFrontMatter()?.front)
+        XCTAssertEqual(front.title?.text, "ÉTUDES DE CLASSIFICATION")
+        XCTAssertEqual(front.authors?.map(\.name), ["A. B. MARTIN"])
+        XCTAssertEqual(front.authors?.first?.affiliationMarkers, ["1"])
+    }
+
     func testDuplicateTextRequiresTheSameLocation() throws {
         let first = try XCTUnwrap(TextLine(text: "A sentence may legitimately appear twice.",
                                            bounds: CGRect(x: 72, y: 183, width: 310, height: 10)))

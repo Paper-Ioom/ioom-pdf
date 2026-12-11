@@ -9,7 +9,7 @@ enum PublicationInformation {
     private static let rules: [(Kind, NSRegularExpression)] = [
         (.journal, InformationText.pattern(#"^(?:Journal|期刊|刊名)\s*[:：]\s*(.+)$"#)),
         (.conference, InformationText.pattern(#"^(?:Conference|会议|会议名称)\s*[:：]\s*(.+)$"#)),
-        (.conference, InformationText.pattern(#"^(Proceedings of [^.]+?)(?=,\s*(?:pp?\.|\d{4}\b)|\.|$)"#)),
+        (.conference, InformationText.pattern(#"^(Proceedings of [^.]+?)(?=,\s*(?:pp?\.|pages\b|\d{4}\b)|\.|$)"#)),
         (.publisher, InformationText.pattern(#"^(?:Publisher|出版者|出版社)\s*[:：]\s*(.+)$"#)),
         (.issn, InformationText.pattern(#"(?<!\p{L})(?:[ep]-?)?ISSN(?:\s*[-L])?\s*[:：]?\s*(\d{4}-\d{3}[\dX])\b"#)),
         (.isbn, InformationText.pattern(#"\bISBN(?:-1[03])?\s*[:：]?\s*((?:\d[\d-]{7,18})[\dX])\b"#)),
@@ -44,6 +44,33 @@ enum PublicationInformation {
     private static let doiCue = InformationText.pattern(#"\bDOI\s*[:：]|https?://(?:dx\.)?doi\.org/"#)
     private static let venueCue = InformationText.pattern(#"\b(?:conference|proceedings|symposium|workshop)\b|会议|研讨会"#)
 
+    private static let conferenceImprint = InformationText.pattern(
+        #"^(\d{1,3}\s*(?:st|nd|rd|th)\s+(?:Annual\s+|International\s+)*(?:Conference|Symposium|Workshop|Meeting)\s+(?:on|of|for)\s+[^()]{5,130})\s*\([^()]{0,40}?\b((?:19|20)\d{2})\)\s*[,.;]?"#
+    )
+    private static let chineseImprint = InformationText.pattern(
+        #"^([\p{Han}\s]{2,35}(?:\s*:\s*[\p{Han}\s]{2,25})?)\s*((?:19|20)\d{2})\s*年\s*第?\s*(\d{1,4})\s*卷\s*第?\s*(\d{1,4})\s*期\s*:\s*(\d+\s*[-–—−]\s*\d+|[a-z]?\d+)\s*$"#
+    )
+    private static let bilingualImprint = InformationText.pattern(
+        #"^([\p{Han}\s]{3,35})\s+DOI\s*:\s*10\.\d{4,9}/\S+\s+(?:[\p{L}\p{M} &’'-]+?)\s+(\d{1,4})\s*\((\d{1,4})\)\s*:\s*(\d+\s*[-–—−]\s*\d+),\s*((?:19|20)\d{2})\s*$"#
+    )
+    private static let translatedImprint = InformationText.pattern(
+        #"^([\p{Han}\s]{3,35})\s+(\d{1,4})\s*\((\d{1,4})\)\s*:\s*(\d+\s*[-–—−]\s*\d+)\s*,\s*((?:19|20)\d{2})\s+(?:Journal|Transactions|Bulletin|Review)\s+(?:of|on|in)\s+[\p{L}\p{M} &’'-]{3,100}$"#
+    )
+    private static let archiveImprint = InformationText.pattern(
+        #"^([\p{L}\p{M}][\p{L}\p{M} &’'-]{4,100}),\s*(?:tome|vol(?:ume)?\.?)\s*(\d{1,4})(?:,\s*(?:n[°ºo]\.?|no\.)\s*(\d{1,4}))?\s*\(((?:18|19|20)\d{2})\),\s*pp?\.\s*(\d+\s*[-–—−]\s*\d+|\d+)\.?$"#
+    )
+    private static let footerCitation = InformationText.pattern(
+        #"(?:^|[.)]\s+)([\p{L}\p{M}][\p{L}\p{M} &’'-]{2,70})\s+((?:18|19|20)\d{2})\s*;\s*(\d{1,4})(?:\s*\((\d{1,4})\))?\s*:\s*([a-z]?\d+(?:\s*[-–—−]\s*\d+)?)\.?(?=\s+(?:DOI\s*:|https?://(?:dx\.)?doi\.org/))"#
+    )
+    private static let footerArticleNumber = InformationText.pattern(
+        #"(?:^|[.)]\s+)((?:Journal|Transactions|Proceedings|Bulletin) of [\p{L}\p{M} &’'-]{3,70}),\s*(\d{1,4})\s*\((\d{1,4})\),\s*([a-z]?\d+)\.?(?=\s+(?:DOI\s*:|https?://(?:dx\.)?doi\.org/))"#
+    )
+    private static let citationYear = InformationText.pattern(#"\(((?:18|19|20)\d{2})\)\."#)
+
+    static func isArchiveImprint(_ text: String) -> Bool {
+        !InformationText.matches(archiveImprint, in: text.precomposedStringWithCompatibilityMapping).isEmpty
+    }
+
     static func parse(front: PaperFrontMatter?, metadata: PaperPDFMetadata?, sidebar: [PaperText],
                       margins: [PaperMargin], sections: [PaperSection], articleIndices: [Int], firstPageSize: CGSize?)
         -> [PaperPublicationFact] {
@@ -65,6 +92,37 @@ enum PublicationInformation {
             } else {
                 indices[key] = result.count
                 result.append(PaperPublicationFact(kind: kind, value: value, evidence: [evidence]))
+            }
+        }
+        func readImprint(_ source: PaperText, pattern: NSRegularExpression, fields: [(Int, Kind)],
+                         locator: Int? = nil) {
+            let text = source.text.precomposedStringWithCompatibilityMapping
+            guard let match = InformationText.matches(pattern, in: text).first else { return }
+            let evidence = PaperEvidence(source)
+            for (group, kind) in fields {
+                if let value = InformationText.capture(match, group, in: text) {
+                    let normalized = kind == .journal
+                        ? value.replacingOccurrences(of: #"\s*:\s*"#, with: "：", options: .regularExpression)
+                        : value
+                    add(kind, normalized, evidence)
+                }
+            }
+            if let locator, let value = InformationText.capture(match, locator, in: text) {
+                add(value.first?.isLetter == true ? .articleNumber : .pages, value, evidence)
+            }
+        }
+        func readFooter(_ source: PaperText) {
+            readImprint(source, pattern: conferenceImprint, fields: [(1, .conference), (2, .year)])
+            let text = source.text.precomposedStringWithCompatibilityMapping
+            guard !InformationText.normalizedDOIs(text).isEmpty else { return }
+            readImprint(source, pattern: footerCitation,
+                        fields: [(1, .journal), (2, .year), (3, .volume), (4, .issue)], locator: 5)
+            if !InformationText.matches(footerArticleNumber, in: text).isEmpty {
+                readImprint(source, pattern: footerArticleNumber,
+                            fields: [(1, .journal), (2, .volume), (3, .issue), (4, .articleNumber)])
+                if let year = InformationText.captures(citationYear, in: text, group: 1).first {
+                    add(.year, year, PaperEvidence(source))
+                }
             }
         }
         func read(_ source: PaperText, isCitation: Bool = false) {
@@ -94,14 +152,18 @@ enum PublicationInformation {
                 }
             }
             if isCitation { addDOI(raw, evidence: evidence, as: .citation) }
-            if isCitation || !InformationText.matches(publicationLine, in: raw).isEmpty {
+            if isCitation || raw.lowercased().hasPrefix("proceedings of ")
+                || !InformationText.matches(publicationLine, in: raw).isEmpty {
                 let years = InformationText.captures(InformationText.year, in: raw)
                 if Set(years).count == 1, let year = years.first { add(.year, year, evidence) }
             }
         }
 
         if let doi = front?.doi { addDOI(doi.text, evidence: PaperEvidence(doi), as: .frontMatter) }
-        if let publication = front?.publication { read(publication) }
+        if let publication = front?.publication {
+            read(publication)
+            readFooter(publication)
+        }
         for value in sidebar where value.regions.first?.pageIndex == 0 {
             let key = value.text.lowercased()
             if key.hasPrefix("citation:") || key.hasPrefix("citation：") {
@@ -118,6 +180,20 @@ enum PublicationInformation {
                 for block in firstPage {
                     guard let text = block.block.text else { continue }
                     let value = PaperText(text: text, regions: block.regions)
+                    if block.region.bounds.midY < headerLimit {
+                        readImprint(value, pattern: chineseImprint,
+                                    fields: [(1, .journal), (2, .year), (3, .volume), (4, .issue)], locator: 5)
+                        readImprint(value, pattern: bilingualImprint,
+                                    fields: [(1, .journal), (2, .volume), (3, .issue), (4, .pages), (5, .year)])
+                        readImprint(value, pattern: translatedImprint,
+                                    fields: [(1, .journal), (2, .volume), (3, .issue), (4, .pages), (5, .year)])
+                    } else if block.region.bounds.minY > height * 0.88 {
+                        readFooter(value)
+                    }
+                    if section.kind == nil, block.region.bounds.midY < height * 0.60 {
+                        readImprint(value, pattern: archiveImprint,
+                                    fields: [(1, .journal), (2, .volume), (3, .issue), (4, .year), (5, .pages)])
+                    }
                     let isCitation = !InformationText.matches(citationCue, in: text).isEmpty
                     if isCitation || (previousWasCitation && !InformationText.matches(citationContinuation, in: text).isEmpty) {
                         read(value, isCitation: true)
@@ -156,6 +232,9 @@ enum PublicationInformation {
         for margin in margins where margin.kind == .header && margin.region.pageIndex == 0
             && !InformationText.matches(firstPageCue, in: margin.text).isEmpty {
             read(PaperText(text: margin.text, regions: [margin.region]))
+        }
+        for margin in margins where margin.kind == .footer && margin.region.pageIndex == 0 {
+            readFooter(PaperText(text: margin.text, regions: [margin.region]))
         }
         if let metadata {
             let fields = metadata.xmp.map { PublicationXMP.extract($0) } ?? []

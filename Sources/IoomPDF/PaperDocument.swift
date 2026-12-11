@@ -158,14 +158,16 @@ public final class PaperDocument {
 
     typealias ParsedPage = (page: PaperPage, frontMatter: PaperFrontMatter?)
 
-    func readArticlePages(options: ParseOptions) throws -> [ParsedPage] {
+    func readArticlePages(options: ParseOptions, metadata: PaperPDFMetadata?) throws -> [ParsedPage] {
         let margins = runningMatter()
         let count = pageCount
         let cpus = ProcessInfo.processInfo.activeProcessorCount
         let automatic = min(4, max(1, count / 4))
         let workers = max(1, min(options.maxConcurrentPages ?? automatic, count, cpus))
+        let frontMetadata = (title: metadata?.title, author: metadata?.author)
         let read: @Sendable (PaperDocument, Int) throws -> ParsedPage = { reader, index in
-            try reader.readPage(at: index, options: options, margins: margins, recognizeFront: index == 0)
+            try reader.readPage(at: index, options: options, margins: margins, recognizeFront: index == 0,
+                                frontMetadata: frontMetadata)
         }
         guard workers > 1 else { return try (0..<count).map { try read(self, $0) } }
 
@@ -192,8 +194,8 @@ public final class PaperDocument {
         return try work.orderedPages()
     }
 
-    func readPage(at index: Int, options: ParseOptions, margins: Set<RunningLine>, recognizeFront: Bool)
-        throws -> ParsedPage {
+    func readPage(at index: Int, options: ParseOptions, margins: Set<RunningLine>, recognizeFront: Bool,
+                  frontMetadata: (title: String?, author: String?) = (nil, nil)) throws -> ParsedPage {
         try autoreleasepool {
             guard (0..<pageCount).contains(index), let page = document.page(at: index) else {
                 throw PaperError.invalidPage(index)
@@ -241,7 +243,7 @@ public final class PaperDocument {
                 ? PublicationSidebar.extract(from: lines, size: geometry.size, characters: readCharacters) : nil
             if let sidebar { lines = sidebar.body }
             let initial = recognizeFront ? PageLayout(lines: lines, size: geometry.size) : nil
-            let front = initial?.recognizeFrontMatter()
+            let front = initial?.recognizeFrontMatter(metadataTitle: frontMetadata.title, metadataAuthor: frontMetadata.author)
             if let front {
                 lines.removeAll { line in
                     let center = CGPoint(x: line.bounds.midX, y: line.bounds.midY)

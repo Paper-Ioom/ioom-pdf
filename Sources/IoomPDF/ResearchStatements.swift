@@ -36,6 +36,34 @@ enum ResearchStatements {
     )
     private static let sentences = InformationText.pattern(#"(?<=[!?。！？])\s*|(?<=\.)\s+(?=[A-Z])"#)
 
+    private static let chineseFundingLabel = InformationText.pattern(#"(?:基金项目|资助项目|经费来源)\s*[:：]\s*"#)
+    private static let fundingBody = InformationText.pattern(
+        #"(?:基金|资助|(?:重大|重点|合作)项目|计划|\b(?:foundation|fund|council|institute|agency|academy|program|grant)s?\b)"#
+    )
+    private static let approvalLabel = InformationText.pattern(
+        #"^(?:批准号|项目编号|基金编号|资助编号|课题编号|编号|grant\s+(?:(?:agreement|no\.?|number)s?))\s*[:：#]?\s*"#
+    )
+    private static let identifierList = InformationText.pattern(
+        #"^[a-z0-9/-]+(?:\s*[,，、]\s*[a-z0-9/-]+)*$"#
+    )
+    private static let parenthetical = InformationText.pattern(#"([^()]+)\(([^()]+)\)"#)
+    private static let englishSupport = InformationText.pattern(
+        #"\b(?:This (?:work|research|study|meeting|project) (?:was|is|has been) (?:partly |partially )?(?:supported|funded))\s+(?:in part\s+)?by\s+"#
+    )
+    private static let chineseSupport = InformationText.pattern(#"\)\s*(?:共同\s*)?资助\s*[。.;；]?$"#)
+    private static let awardSeparators = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: ",;、。"))
+    private static let funderLead = InformationText.pattern(#"^(?:(?:and|the)\b\s*|which\s+(?:is|was)\s+(?:funded|supported)\s+by\s+|以及由|以及|及|与|和|并由)+"#)
+    private static let funderDelimiter = InformationText.pattern(#"[;；。、]|,\s+and\s+"#)
+    private static let awardContinuation = InformationText.pattern(#"^\s*\(([a-z0-9/-]+)\)\s*(?=[.,;]|$)"#)
+    private static let fullIdentifier = InformationText.pattern(#"^[a-z0-9]+(?:[-/][a-z0-9]+)*$"#)
+    private static let nationalScienceFoundation = InformationText.pattern(
+        #"国家自然科学基金|\bNational Natural Science Foundation of China\b"#
+    )
+    private static let nationalAIProgram = InformationText.pattern(
+        #"科技创新\s*2030.{0,45}人工智能.{0,25}重大项目|\b2030 National Key AI Program of China\b"#
+    )
+
     static func parse(sections: [PaperSection], articleIndices: [Int], front: PaperFrontMatter?,
                       sidebar: [PaperText], footnotes: [PaperText], funding: [PaperFunding], bibliography: [PaperBibliographicEntry])
         -> (disclosures: [PaperDisclosure], resources: [PaperResource], grants: [PaperGrant]) {
@@ -47,7 +75,12 @@ enum ResearchStatements {
         var grantKeys: [String: Int] = [:]
 
         func add(_ kind: Kind, text: String, source: PaperText, article: Int) {
-            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if kind == .funding, let match = InformationText.matches(label, in: text).first,
+               let prefix = InformationText.capture(match, 1, in: text), PaperSectionKind.fromHeading(prefix) == .funding,
+               let remainder = InformationText.capture(match, 2, in: text) {
+                text = remainder
+            }
             guard !text.isEmpty else { return }
             let status = Self.status(for: kind, text: text)
             let evidence = PaperEvidence(source)
@@ -63,7 +96,7 @@ enum ResearchStatements {
                 for award in Self.awards(in: text) {
                     guard let funder = award.source else { continue }
                     for identifier in award.identifiers ?? [] {
-                        let key = "\(article)/\(InformationText.identity(funder))/\(identifier)"
+                        let key = "\(article)/\(Self.funderKey(funder))/\(identifier.uppercased())"
                         if let index = grantKeys[key] {
                             grants[index].evidence.appendOccurrence(evidence)
                         } else {
@@ -90,7 +123,10 @@ enum ResearchStatements {
             let raw = value.text.trimmingCharacters(in: .whitespacesAndNewlines)
             var text = raw
             var kind = disclosureKind(for: section)
-            if let match = InformationText.matches(label, in: raw).first,
+            if (kind == nil || kind == .funding), let statement = fundingStatement(in: raw) {
+                kind = .funding
+                text = statement
+            } else if let match = InformationText.matches(label, in: raw).first,
                let prefix = InformationText.capture(match, 1, in: raw),
                let labelKind = disclosureKind(for: PaperSectionKind.fromHeading(prefix)),
                let remainder = InformationText.capture(match, 2, in: raw) {
@@ -142,9 +178,32 @@ enum ResearchStatements {
                 articleStarts.append((article, region))
             }
             guard section.kind != .references else { continue }
-            for item in section.blocks ?? [] where item.block.kind == .paragraph {
-                if let raw = item.block.text {
-                    read(PaperText(text: raw, regions: item.regions), section: section.kind, article: article)
+            let blocks = section.blocks ?? []
+            var skipThrough = -1
+            for (index, item) in blocks.enumerated() where index > skipThrough && item.block.kind == .paragraph {
+                guard var raw = item.block.text else { continue }
+                var regions = item.regions
+                if hasOpenAward(in: raw) && raw.unicodeScalars.contains(where: \.isHanIdeograph)
+                    && !InformationText.matches(fundingBody, in: raw).isEmpty {
+                    var bounds = item.region.bounds
+                    for (nextIndex, next) in blocks.enumerated().dropFirst(index + 1).prefix(3) {
+                        guard hasOpenAward(in: raw), next.block.kind == .paragraph, let continuation = next.block.text,
+                              next.region.pageIndex == item.region.pageIndex,
+                              abs(bounds.minX - next.region.bounds.minX) < 16,
+                              (-2...max(10, bounds.height)).contains(next.region.bounds.minY - bounds.maxY),
+                              continuation.range(of: #"^\s*[A-Z0-9]"#, options: .regularExpression) != nil
+                        else { break }
+                        raw += raw.hasSuffix("-") ? continuation : " " + continuation
+                        regions += next.regions
+                        bounds = next.region.bounds
+                        skipThrough = nextIndex
+                    }
+                }
+                let value = PaperText(text: raw, regions: regions)
+                read(value, section: section.kind, article: article)
+                if section.kind == .acknowledgements, index + 1 < blocks.count,
+                   let statement = acknowledgedFunding(in: value, next: blocks[index + 1]) {
+                    add(.funding, text: statement.text, source: statement, article: article)
                 }
             }
         }
@@ -185,7 +244,136 @@ enum ResearchStatements {
                 }
             }
         }
-        return (disclosures, resources, grants)
+        return (disclosures, resources, corroboratedGrants(grants))
+    }
+
+    private static func fundingStatement(in raw: String) -> String? {
+        let text = raw.precomposedStringWithCompatibilityMapping
+        if let label = InformationText.matches(chineseFundingLabel, in: text).first,
+           let range = Range(label.range, in: text) {
+            let statement = String(text[range.upperBound...])
+            if range.lowerBound == text.startIndex || !parenthesizedAwards(in: statement).isEmpty { return statement }
+        }
+        // A bilingual footnote can finish the translated paragraph before the English disclosure.
+        if let lead = InformationText.matches(englishSupport, in: text).first,
+           let range = Range(lead.range, in: text),
+           (range.lowerBound == text.startIndex || text[..<range.lowerBound].unicodeScalars.contains(where: \.isHanIdeograph)) {
+            return String(text[range.lowerBound...])
+        }
+        if text.count <= 360, !InformationText.matches(chineseSupport, in: text).isEmpty,
+           !parenthesizedAwards(in: text).isEmpty {
+            return text
+        }
+        return nil
+    }
+
+    private static func acknowledgedFunding(in value: PaperText, next: PaperArticleBlock) -> PaperText? {
+        guard let lead = InformationText.matches(englishSupport, in: value.text).last,
+              let range = Range(lead.range, in: value.text),
+              let end = value.regions.last, next.region.pageIndex == end.pageIndex,
+              next.block.kind == .paragraph, let continuation = next.block.text,
+              let identifier = InformationText.captures(awardContinuation, in: continuation, group: 1).first,
+              isGrantIdentifier(identifier) else { return nil }
+        let nearby = abs(end.bounds.minX - next.region.bounds.minX) < 16
+            && (-2...max(12, end.bounds.height * 0.5)).contains(next.region.bounds.minY - end.bounds.maxY)
+        let nextColumn = next.region.bounds.minX > end.bounds.minX + 100
+            && next.region.bounds.minY < end.bounds.minY - 20
+        let funder = value.text[range.upperBound...]
+        guard (nearby || nextColumn), !funder.contains(where: { ".!?)".contains($0) }),
+              !InformationText.matches(fundingBody, in: String(funder)).isEmpty else { return nil }
+        let remainder = InformationText.matches(sentences, in: continuation).first
+            .flatMap { Range($0.range, in: continuation)?.lowerBound } ?? continuation.endIndex
+        let statement = String(value.text[range.lowerBound...]) + " " + continuation[..<remainder]
+        return PaperText(text: statement, regions: value.regions + next.regions)
+    }
+
+    private static func hasOpenAward(in raw: String) -> Bool {
+        let text = raw.precomposedStringWithCompatibilityMapping
+        guard let opening = text.lastIndex(of: "(") else { return false }
+        let content = text[text.index(after: opening)...]
+        return !content.contains(")") && (content.isEmpty || content.utf8.contains(where: { (48...57).contains($0) })
+            || content.contains("号"))
+    }
+
+    private static func funderKey(_ funder: String) -> String {
+        if !InformationText.matches(nationalScienceFoundation, in: funder).isEmpty { return "NSFC" }
+        if !InformationText.matches(nationalAIProgram, in: funder).isEmpty { return "China National Key AI Program 2030" }
+        return InformationText.identity(funder)
+    }
+
+    // The project-code suffix is numeric. Use a second printed rendering from the same
+    // bilingual disclosure before resolving a single O/0 ambiguity in that suffix.
+    private static let aiProgramCode = InformationText.pattern(#"^(20[0-9]{2}ZD)([0-9O]{7})$"#)
+    private static func corroboratedGrants(_ grants: [PaperGrant]) -> [PaperGrant] {
+        let candidates = grants.indices.filter {
+            !InformationText.matches(nationalAIProgram, in: grants[$0].funder).isEmpty
+        }
+        var alternatives: [Int: [Int]] = [:]
+        for index in candidates {
+            let grant = grants[index]
+            let identifier = grant.identifier.uppercased()
+            guard let match = InformationText.matches(aiProgramCode, in: identifier).first,
+                  let prefix = InformationText.capture(match, 1, in: identifier),
+                  let suffix = InformationText.capture(match, 2, in: identifier),
+                  suffix.filter({ $0 == "O" }).count == 1 else { continue }
+            let expected = prefix + suffix.replacingOccurrences(of: "O", with: "0")
+            let han = grant.funder.unicodeScalars.contains(where: \.isHanIdeograph)
+            let pages = Set(grant.evidence.flatMap(\.regions).map(\.pageIndex))
+            guard let other = candidates.first(where: { offset in
+                let alternate = grants[offset]
+                return alternate.articleIndex == grant.articleIndex
+                    && alternate.identifier.uppercased() == expected
+                    && alternate.funder.unicodeScalars.contains(where: \.isHanIdeograph) != han
+                    && alternate.evidence.flatMap(\.regions).contains { pages.contains($0.pageIndex) }
+            }) else { continue }
+            alternatives[other, default: []].append(index)
+        }
+        guard !alternatives.isEmpty else { return grants }
+        var result = grants
+        var merged = Set<Int>()
+        for (canonical, matching) in alternatives {
+            let sources = (matching + [canonical]).sorted()
+            let first = sources[0]
+            var evidence: [PaperEvidence] = []
+            for index in sources {
+                for occurrence in grants[index].evidence { evidence.appendOccurrence(occurrence) }
+            }
+            result[first] = PaperGrant(articleIndex: grants[canonical].articleIndex, funder: grants[first].funder,
+                                       identifier: grants[canonical].identifier, evidence: evidence)
+            merged.formUnion(sources.dropFirst())
+        }
+        return result.enumerated().compactMap { merged.contains($0.offset) ? nil : $0.element }
+    }
+
+    private static func parenthesizedAwards(in raw: String) -> [PaperAward] {
+        let text = raw.precomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of: #"(?<=[A-Z0-9])-\s+(?=[A-Z0-9])"#, with: "-", options: .regularExpression)
+        let lead = InformationText.matches(englishSupport, in: text).first.flatMap { Range($0.range, in: text) }
+        let body = lead.map { String(text[$0.upperBound...]) } ?? text
+        return InformationText.matches(parenthetical, in: body).compactMap { match in
+            guard let prefix = InformationText.capture(match, 1, in: body),
+                  let ids = InformationText.capture(match, 2, in: body) else { return nil }
+            let delimiters = InformationText.matches(funderDelimiter, in: prefix)
+            let nameStart = delimiters.last.flatMap { Range($0.range, in: prefix)?.upperBound } ?? prefix.startIndex
+            let funder = String(prefix[nameStart...]).trimmingCharacters(in: awardSeparators)
+                .replacingOccurrences(of: funderLead.pattern, with: "", options: [.regularExpression, .caseInsensitive])
+            guard (3...120).contains(funder.count), !InformationText.matches(fundingBody, in: funder).isEmpty else { return nil }
+            let values = approvalLabel.stringByReplacingMatches(in: ids, range: NSRange(ids.startIndex..., in: ids),
+                                                                 withTemplate: "")
+                .trimmingCharacters(in: .whitespaces)
+            guard !InformationText.matches(identifierList, in: values).isEmpty else { return nil }
+            let identifiers = values.split { ",，、".contains($0) }
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter(isGrantIdentifier)
+            return identifiers.isEmpty ? nil : PaperAward(source: funder, identifiers: identifiers, program: nil)
+        }
+    }
+
+    private static func isGrantIdentifier(_ identifier: String) -> Bool {
+        (5...35).contains(identifier.count)
+            && identifier.utf8.contains(where: { (48...57).contains($0) })
+            && !InformationText.matches(fullIdentifier, in: identifier).isEmpty
+            && InformationText.matches(registrations, in: identifier).isEmpty
+            && InformationText.matches(accession, in: identifier).isEmpty
     }
 
     private static func awards(in text: String) -> [PaperAward] {
@@ -203,8 +391,9 @@ enum ResearchStatements {
                                                        options: [.caseInsensitive, .regularExpression])
                 return PaperAward(source: funder, identifiers: [identifier], program: nil)
             }
-            let recognized = Set(named.flatMap { $0.identifiers ?? [] })
-            result += named
+            let parenthesized = parenthesizedAwards(in: clause)
+            let recognized = Set((named + parenthesized).flatMap { $0.identifiers ?? [] })
+            result += named + parenthesized
             for award in fundingAwards(clause) {
                 let extra = (award.identifiers ?? []).filter { !recognized.contains($0) }
                 if !extra.isEmpty, let funder = award.source {

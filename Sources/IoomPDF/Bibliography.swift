@@ -27,7 +27,17 @@ public struct PaperCitation: Encodable {
 }
 
 enum Bibliography {
-    private static let label = InformationText.pattern(#"^(?:\[(\d{1,4})\]|［(\d{1,4})］|(\d{1,4})[.)、])\s*(?=\p{L}|\d)"#)
+    private static let label = InformationText.pattern(#"^(?:\[(\d{1,4})\]|［(\d{1,4})］|(\d{1,3})[.)、])\s*(?=\p{L}|\d)"#)
+    private static let dottedLabel = InformationText.pattern(#"^(\d{1,3})[.)、]\s*(?=\p{L}|\d)"#)
+    private static let authorBiography = InformationText.pattern(
+        #"^(?:\p{L}[\p{L}\p{M}’'-]+\s+){1,5}\p{L}[\p{L}\p{M}’'-]+\s*,\s*born in\s+\d{4}\b|^\p{Han}{2,5}\s*[,，]\s*\d{4}\s*年\s*生"#
+    )
+    private static let translatedAbstract = InformationText.pattern(#"^(?:Abstract|摘\s*要)\s*[:：]?\s+\p{L}"#)
+    private static let bracketLabel = InformationText.pattern(#"^\[(\d{1,4})\]\s*(?=\p{L}|\d|$)"#)
+    private static let plainLabel = InformationText.pattern(#"^(\d{1,3})\s+(?=\p{L})"#)
+    private static let plainAuthorStart = try! NSRegularExpression(
+        pattern: #"^(?:\p{Lu}[\p{L}\p{M}’'-]+(?:\s+\p{Lu}{1,3}){1,3}(?=[,.;:，．(]|\s+and\s)|\p{Han}{2,5}[，、。])"#
+    )
     private static let nameYear = InformationText.pattern(
         #"^((?:\p{Lu}|\p{Han})[^!?。:]{1,120}?)\s*(?:\(((?:18|19|20)\d{2}[a-z]?)\)\s*[.。]?|[.。]\s+((?:18|19|20)\d{2}[a-z]?)[.。])\s*(.*)$"#
     )
@@ -42,7 +52,7 @@ enum Bibliography {
     )
     private static let quotedTitle = InformationText.pattern(#"[“\"]([^”\"]{4,250})[”\"]"#)
     private static let numberedCitation = InformationText.pattern(
-        #"(?<![\p{L}\d_])[\[［]([1-9]\d{0,3}(?:\s*[,，;；–—-]\s*[1-9]\d{0,3})*)[\]］]"#
+        #"(?<![\p{Latin}\d_])[\[［]([1-9]\d{0,3}(?:\s*[,，;；–—-]\s*[1-9]\d{0,3})*)[\]］]"#
     )
     private static let personCitation = InformationText.pattern(
         #"(?<!\p{L})(?:\(|（)([\p{Lu}\p{Han}][\p{L}\p{M}’'-]+)(?:\s+et\s+al\.?)?[,，]\s*((?:18|19|20)\d{2}[a-z]?)(?:\)|）)"#
@@ -67,13 +77,23 @@ enum Bibliography {
             let articleIndex = articleIndices[sectionIndex]
             let sectionRows = rows(in: section, sectionIndex: sectionIndex)
             let reflow = WordReflow(sectionRows.map { $0.line.text })
+            // A bare number starts a reference when the section itself shows a numbered list.
+            let plainNumbers = Set(sectionRows.compactMap { plainEntryLabel(in: $0.line.text).flatMap(Int.init) })
+            let allowsPlainLabels = plainNumbers.contains(1) && plainNumbers.contains(2)
+                && (plainNumbers.contains(3) || plainNumbers.count == 2)
+            let bracketNumbers = Set(sectionRows.compactMap { bracketEntryLabel(in: $0.line.text) })
+            let explicitlyBracketed = ["1", "2", "3"].allSatisfy(bracketNumbers.contains)
+            let ordinaryNumbers = Set(sectionRows.compactMap { entryLabel(in: $0.line.text) })
+            let explicitlyNumbered = explicitlyBracketed || allowsPlainLabels
+                || ["1", "2", "3"].allSatisfy(ordinaryNumbers.contains)
             var pending: [Row] = []
             var currentLabel: String?
+            var lastNumber: Int?
             func flush() {
                 guard let first = pending.first else { return }
                 let text = reflow.join(pending.map(\.line))
                 let doi = InformationText.normalizedDOI(text)
-                let detail = details(of: text)
+                let detail = details(of: text, allowPlainLabel: allowsPlainLabels)
                 let fingerprint = doi ?? InformationText.identity(text)
                 let key = "\(articleIndex)/\(doi == nil ? "text" : "doi")/\(fingerprint)"
                 let occurrence = PaperBibliographicOccurrence(
@@ -96,17 +116,46 @@ enum Bibliography {
                 }
                 pending.removeAll(keepingCapacity: true)
             }
-            for row in sectionRows {
+            for (index, row) in sectionRows.enumerated() {
                 let text = row.line.text
-                let number = entryLabel(in: text)
+                let number: String?
+                if explicitlyBracketed {
+                    number = bracketEntryLabel(in: text)
+                } else if allowsPlainLabels {
+                    number = plainEntryLabel(in: text)
+                } else if let label = entryLabel(in: text) {
+                    number = label
+                } else if explicitlyNumbered, let lastNumber,
+                          let label = InformationText.captures(dottedLabel,
+                              in: text.precomposedStringWithCompatibilityMapping, group: 1).first,
+                          Int(label) == lastNumber + 1 {
+                    // Organizations can be reference authors in a confirmed dotted list.
+                    number = label
+                } else {
+                    number = nil
+                }
+                if number == nil, lastNumber != nil, !InformationText.matches(authorBiography, in: text).isEmpty,
+                   !sectionRows.dropFirst(index + 1).contains(where: { entryLabel(in: $0.line.text) != nil }) {
+                    break
+                }
+                if allowsPlainLabels, number == nil, let first = pending.first,
+                   row.line.bounds.height >= first.line.bounds.height * 1.45, text.count >= 15,
+                   sectionRows.dropFirst(index + 1).prefix(24).contains(where: {
+                       !InformationText.matches(translatedAbstract, in: $0.line.text).isEmpty
+                   }) {
+                    // The translated front matter printed after the bibliography is a separate region.
+                    break
+                }
                 let previous = pending.last
                 let newBlock = previous?.blockIndex != row.blockIndex
                 let nearLeftEdge = pending.first.map { $0.line.bounds.minX + 4 >= row.line.bounds.minX } ?? true
                 let opensHangingIndent = previous.map { row.line.bounds.minX + 4 < $0.line.bounds.minX } ?? false
-                let startsNamed = isNamedEntry(text, atBlockStart: newBlock && (nearLeftEdge || opensHangingIndent))
+                let startsNamed = !explicitlyNumbered
+                    && isNamedEntry(text, atBlockStart: newBlock && (nearLeftEdge || opensHangingIndent))
                 if number != nil || startsNamed {
                     flush()
                     currentLabel = number
+                    if let number = number.flatMap(Int.init) { lastNumber = number }
                     pending.append(row)
                 } else if !pending.isEmpty {
                     pending.append(row)
@@ -131,9 +180,11 @@ enum Bibliography {
 
     static func isNumberedEntry(_ text: String) -> Bool {
         entryLabel(in: text) != nil && details(of: text).author != nil
+            || plainEntryLabel(in: text) != nil
     }
 
-    private static func entryLabel(in text: String) -> String? {
+    private static func entryLabel(in raw: String) -> String? {
+        let text = raw.precomposedStringWithCompatibilityMapping
         guard let match = InformationText.matches(label, in: text).first else { return nil }
         if let bracketed = InformationText.capture(match, 1, in: text)
             ?? InformationText.capture(match, 2, in: text) { return bracketed }
@@ -145,6 +196,20 @@ enum Bibliography {
         return InformationText.capture(match, 3, in: text)
     }
 
+    private static func bracketEntryLabel(in text: String) -> String? {
+        InformationText.captures(bracketLabel, in: text.precomposedStringWithCompatibilityMapping, group: 1).first
+    }
+
+    private static func plainEntryLabel(in raw: String) -> String? {
+        let text = raw.precomposedStringWithCompatibilityMapping
+        guard let match = InformationText.matches(plainLabel, in: text).first,
+              let prefix = Range(match.range, in: text) else { return nil }
+        let remainder = String(text[prefix.upperBound...])
+        guard !InformationText.matches(plainAuthorStart, in: remainder).isEmpty
+            || !InformationText.matches(authorStart, in: remainder).isEmpty else { return nil }
+        return InformationText.capture(match, 1, in: text)
+    }
+
     private static func isNamedEntry(_ text: String, atBlockStart: Bool) -> Bool {
         if let match = InformationText.matches(nameYear, in: text).first,
            let author = InformationText.capture(match, 1, in: text),
@@ -152,9 +217,12 @@ enum Bibliography {
         return atBlockStart && !InformationText.matches(authorStart, in: text).isEmpty
     }
 
-    private static func details(of text: String) -> (author: String?, title: String?, year: String?) {
-        let body = label.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
-                                                   withTemplate: "")
+    private static func details(of raw: String, allowPlainLabel: Bool = false)
+        -> (author: String?, title: String?, year: String?) {
+        let text = raw.precomposedStringWithCompatibilityMapping
+        let leading = allowPlainLabel && plainEntryLabel(in: text) != nil ? plainLabel : label
+        let body = leading.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
+                                                     withTemplate: "")
         let quoted = InformationText.captures(quotedTitle, in: body, group: 1).first
         guard let match = InformationText.matches(nameYear, in: body).first else {
             let years = InformationText.captures(InformationText.year, in: body)

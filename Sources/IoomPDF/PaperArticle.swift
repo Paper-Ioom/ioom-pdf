@@ -29,7 +29,7 @@ public struct PaperAffiliation: Encodable {
 
 public struct PaperFrontMatter: Encodable {
     public let title: PaperText?
-    public let doi: PaperText?
+    public internal(set) var doi: PaperText?
     public let byline: PaperText?
     public let authors: [PaperAuthor]?
     public let affiliations: [PaperAffiliation]?
@@ -177,8 +177,15 @@ private let awardID = try! NSRegularExpression(pattern: #"\b[A-Z0-9/-]*\d[A-Z0-9
 
 extension PaperSectionKind {
     static func fromHeading(_ text: String) -> PaperSectionKind? {
-        let bare = text.replacingOccurrences(of: #"^(?:\d+(?:\.\d+)*\.?)\s+"#, with: "", options: .regularExpression)
-            .lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " :."))
+        let normalized = text.precomposedStringWithCompatibilityMapping
+        let bare = normalized.replacingOccurrences(of: #"^(?:\d+(?:\.\d+)*\.?)\s+"#, with: "", options: .regularExpression)
+            .lowercased().trimmingCharacters(in: CharacterSet.whitespacesAndNewlines
+                .union(CharacterSet(charactersIn: ":.。")))
+        switch bare.filter({ !$0.isWhitespace }) {
+        case "参考文献", "參考文獻", "引用文献", "引用文獻", "主要参考文献": return .references
+        case "结论", "結論": return .conclusion
+        default: break
+        }
         if bare.range(of: #"^appendix\b"#, options: .regularExpression) != nil
             || text.range(of: #"^[A-Z](?:\.\d+)*\.\s+\p{Lu}\p{L}{2,}\b[^,]*$"#, options: .regularExpression) != nil {
             return .appendix
@@ -209,7 +216,7 @@ extension PaperSectionKind {
         case "ai use disclosure", "use of generative ai", "generative ai statement", "ai use statement", "人工智能使用声明":
             return .aiUse
         case "references", "bibliography", "literature cited", "works cited", "参考文献", "引用文献": return .references
-        case "supplement", "supplementary material", "supplementary materials", "supporting information", "补充材料":
+        case "supplement", "supplementary material", "supplementary materials", "supporting information", "extra information", "补充材料":
             return .supplementaryMaterial
         case "附录": return .appendix
         default: return nil
@@ -284,7 +291,13 @@ private func assembleArticle(_ pages: [PaperPage], front: PaperFrontMatter?, sou
     let margins = pages.flatMap { $0.margins ?? [] }
     let links = notes.links
     let information = PaperInformation(front: front, metadata: pdfMetadata, sections: sections, sidebar: sidebar,
-                                       footnotes: notes.texts, margins: margins, funding: funding)
+                                       footnotes: notes.texts, margins: margins, funding: funding,
+                                       firstPageSize: pages.first?.size)
+    var front = front
+    front?.doi = information?.publication?.first(where: { $0.kind == .doi }).map { fact in
+        let regions = fact.evidence.flatMap(\.regions)
+        return PaperText(text: fact.value, regions: regions)
+    }
     return PaperArticle(sourceFileName: sourceFileName, pdfMetadata: pdfMetadata,
                         frontMatter: front, sections: sections.isEmpty ? nil : sections,
                         funding: funding.isEmpty ? nil : funding, publicationSidebar: sidebar.isEmpty ? nil : sidebar,

@@ -77,11 +77,13 @@ public struct PaperInformation: Encodable {
     public let grants: [PaperGrant]?
 
     init?(front: PaperFrontMatter?, metadata: PaperPDFMetadata?, sections: [PaperSection],
-          sidebar: [PaperText], footnotes: [PaperText], margins: [PaperMargin], funding: [PaperFunding]) {
+          sidebar: [PaperText], footnotes: [PaperText], margins: [PaperMargin], funding: [PaperFunding],
+          firstPageSize: CGSize?) {
         let articleIndices = Self.articleIndices(in: sections)
         let bibliography = Bibliography.parse(sections, articleIndices: articleIndices)
         let publications = PublicationInformation.parse(front: front, metadata: metadata, sidebar: sidebar,
-                                                        margins: margins, sections: sections, articleIndices: articleIndices)
+                                                        margins: margins, sections: sections, articleIndices: articleIndices,
+                                                        firstPageSize: firstPageSize)
         let declarations = ResearchStatements.parse(sections: sections, articleIndices: articleIndices, front: front,
                                                      sidebar: sidebar, footnotes: footnotes, funding: funding,
                                                      bibliography: bibliography.entries)
@@ -114,6 +116,7 @@ extension Array where Element == PaperEvidence {
 
 enum InformationText {
     static let doi = pattern(#"\b10\.\d{4,9}/\s*[^\s<>\"“”]+"#)
+    private static let wrappedNumericDOITail = pattern(#"^\s+(\d{5,})(?![\d-])"#)
     static let url = pattern(#"https?://[^\s<>\"“”]+"#)
     static let year = pattern(#"\b(?:18|19|20)\d{2}\b"#)
 
@@ -155,6 +158,23 @@ enum InformationText {
     }
 
     static func normalizedDOI(_ text: String) -> String? {
-        captures(doi, in: text).first.map { trimLink($0).filter { !$0.isWhitespace }.lowercased() }
+        normalizedDOIs(text).first
+    }
+
+    static func normalizedDOIs(_ raw: String) -> [String] {
+        let text = raw.precomposedStringWithCompatibilityMapping
+        return matches(doi, in: text).compactMap { match in
+            guard let range = Range(match.range, in: text) else { return nil }
+            var identifier = String(text[range])
+            if identifier.last == ".", let tail = captures(wrappedNumericDOITail,
+                                                           in: String(text[range.upperBound...]), group: 1).first {
+                identifier += tail
+            }
+            // OCR and PDF text layers may attach a closing citation bracket and its number.
+            if let close = identifier.firstIndex(of: "]"), !identifier[..<close].contains("[") {
+                identifier = String(identifier[..<close])
+            }
+            return trimLink(identifier).filter { !$0.isWhitespace }.lowercased()
+        }
     }
 }

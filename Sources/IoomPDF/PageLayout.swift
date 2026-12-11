@@ -313,8 +313,12 @@ struct PageLayout {
 
     private func readingBands(lines: [TextLine], objects: [CGRect]) -> [PageReadingBand] {
         let page = CGRect(origin: .zero, size: size)
-        let defaultBand = PageReadingBand(bounds: page, gutter: split)
         let prose = lines.filter { $0.text.count >= 30 && $0.bounds.height < max(24, bodyHeight * 2) }
+        if split == nil, let gutter = referenceColumnGap(in: lines) {
+            // A spanning item is still ordered between the columns by the band composer.
+            return [PageReadingBand(bounds: page, gutter: gutter)]
+        }
+        let defaultBand = PageReadingBand(bounds: page, gutter: split)
         // Use the physical text width rather than the length of a heading or a narrow footnote.
         let width = max(fullWidth.width, size.width * 0.68)
         let margin = width * 0.23
@@ -363,6 +367,26 @@ struct PageLayout {
             }
         }
         return bands.contains { $0.gutter != nil } ? bands : [defaultBand]
+    }
+
+    private func referenceColumnGap(in lines: [TextLine]) -> CGFloat? {
+        guard lines.contains(where: { $0.text.count < 36 && PaperSectionKind.fromHeading($0.text) == .references })
+        else { return nil }
+        let center = size.width / 2
+        let prose = lines.filter {
+            $0.bounds.height < max(24, bodyHeight * 2)
+                && ($0.text.count >= 30 || $0.text.unicodeScalars.lazy.filter(\.isHanIdeograph).prefix(14).count == 14)
+        }
+        let left = prose.filter { $0.bounds.maxX < center && $0.bounds.width > size.width * 0.22 }
+        let right = prose.filter { $0.bounds.minX > center && $0.bounds.width > size.width * 0.22 }
+        guard left.count >= 4, right.count >= 4,
+              let leftEdge = Self.quantile(left.map(\.bounds.maxX), at: 0.8),
+              let rightEdge = Self.quantile(right.map(\.bounds.minX), at: 0.2),
+              rightEdge - leftEdge >= max(8, bodyHeight), rightEdge - leftEdge < size.width * 0.16,
+              let leftTop = left.map(\.bounds.minY).min(), let leftBottom = left.map(\.bounds.maxY).max(),
+              let rightTop = right.map(\.bounds.minY).min(), let rightBottom = right.map(\.bounds.maxY).max(),
+              min(leftBottom, rightBottom) - max(leftTop, rightTop) >= bodyHeight * 5 else { return nil }
+        return (leftEdge + rightEdge) / 2
     }
 
     func looksLikeProse(_ line: TextLine, lane: Lane) -> Bool {

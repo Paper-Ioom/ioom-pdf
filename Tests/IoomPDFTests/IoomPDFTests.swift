@@ -894,6 +894,103 @@ final class IoomPDFTests: XCTestCase {
         }
     }
 
+    func testAuthorGridSeparatesAuthorsFromAffiliations() throws {
+        let rows: [(String, CGRect)] = [
+            ("A Detailed Study of Author Grids", .init(x: 150, y: 80, width: 300, height: 21)),
+            ("Noam Shazeer∗", .init(x: 255, y: 133, width: 85, height: 12)),
+            ("Google Brain", .init(x: 255, y: 148, width: 90, height: 10)),
+            ("Ashish Vaswani∗", .init(x: 90, y: 132, width: 93, height: 12)),
+            ("Google Research", .init(x: 90, y: 148, width: 90, height: 10)),
+            ("Niki Parmar∗†", .init(x: 410, y: 132, width: 90, height: 12)),
+            ("UC Berkeley", .init(x: 410, y: 148, width: 72, height: 10)),
+            ("Illia Polosukhin∗", .init(x: 240, y: 173, width: 105, height: 12)),
+            ("Google Research", .init(x: 242, y: 188, width: 93, height: 10)),
+            ("Abstract: Author information is recovered from the first page.",
+             .init(x: 88, y: 222, width: 421, height: 10)),
+            ("The main article starts in a later section on the first page.",
+             .init(x: 88, y: 280, width: 421, height: 10)),
+            ("Another body line supplies normal type size for the layout.",
+             .init(x: 88, y: 293, width: 405, height: 10)),
+        ]
+        let layout = PageLayout(lines: rows.compactMap { TextLine(text: $0.0, bounds: $0.1) },
+                                size: .init(width: 600, height: 800))
+        let front = try XCTUnwrap(layout.recognizeFrontMatter()?.front)
+        XCTAssertEqual(front.authors?.map(\.name), ["Ashish Vaswani", "Noam Shazeer", "Niki Parmar", "Illia Polosukhin"])
+        XCTAssertEqual(front.authors?[2].noteMarkers, ["∗", "†"])
+        XCTAssertTrue(front.affiliations?.contains(where: { $0.name.text.contains("UC Berkeley") }) == true)
+    }
+
+    func testSpacedChineseBibliographyHeadingAndBareNumberedEntries() throws {
+        XCTAssertEqual(PaperSectionKind.fromHeading("参　考 文 献"), .references)
+        XCTAssertEqual(PaperSectionKind.fromHeading("２ 參 考 文 獻"), .references)
+        let content = #"""
+        BT /F1 18 Tf 140 735 Td (Document Structure with Numbered Works) Tj ET
+        BT /F1 15 Tf 72 640 Td (References) Tj ET
+        BT /F1 11 Tf 72 614 Td (1 Zhao F, Cheng Y. A title. 2020.) Tj ET
+        BT /F1 11 Tf 72 592 Td (2 Wu J G. A second title. 2021.) Tj ET
+        BT /F1 11 Tf 72 570 Td (3 Zhang Q H. A third title. 2022.) Tj ET
+        BT /F1 11 Tf 90 554 Td (210 A continuation without the look of an author.) Tj ET
+        """#
+        try withPDF(contents: [content]) { input, _ in
+            let article = try PaperDocument(url: input).parseArticle(options: .init(useOCR: false, detectVisuals: false))
+            let bibliography = try XCTUnwrap(article.information?.bibliography)
+            XCTAssertEqual(bibliography.flatMap(\.occurrences).compactMap(\.label), ["1", "2", "3"])
+            XCTAssertTrue(bibliography.last?.occurrences.first?.text.text.contains("210 A continuation") == true)
+        }
+    }
+
+    func testBracketedReferenceLabelsCanStandOnTheirOwnLine() throws {
+        func block(_ text: String, x: CGFloat, y: CGFloat) throws -> PaperArticleBlock {
+            let bounds = CGRect(x: x, y: y, width: 150, height: 10)
+            let line = try XCTUnwrap(TextLine(text: text, bounds: bounds))
+            let region = PaperRegion(pageIndex: 0, bounds: bounds)
+            return PaperArticleBlock(block: PaperBlock(.paragraph, bounds: bounds, text: text, sourceLines: [line]),
+                                     region: region, regions: [region], identifier: nil, references: nil)
+        }
+        let section = PaperSection(kind: .references, heading: nil, level: 2, startsArticle: nil, blocks: [
+            try block("［1］ First work. 2020.", x: 80, y: 190),
+            try block("［2］", x: 80, y: 205),
+            try block("Second work. 2021.", x: 102, y: 205),
+            try block("［3］ Third work. 2022.", x: 80, y: 230),
+            try block("Jane Example, born in 1984. Author biography.", x: 80, y: 270),
+        ])
+        let entries = Bibliography.parse([section], articleIndices: [0]).entries
+        XCTAssertEqual(entries.flatMap(\.occurrences).compactMap(\.label), ["1", "2", "3"])
+        XCTAssertTrue(entries[1].occurrences[0].text.text.contains("Second work"))
+        XCTAssertFalse(entries[2].occurrences[0].text.text.contains("Author biography"))
+    }
+
+    func testNumericDOITailCanFollowAnOCRSpace() {
+        XCTAssertEqual(InformationText.normalizedDOI("PLoS Comput Biol. DOI: 10.1371/journal.pcbi. 1004961"),
+                       "10.1371/journal.pcbi.1004961")
+        XCTAssertEqual(InformationText.normalizedDOI("DOI: 10.5555/article. 2020"), "10.5555/article")
+    }
+
+    func testArticleDOICorroboratedByRunningFooterWinsOverAbstractDOI() throws {
+        let footer = "BT /F1 9 Tf 45 28 Td (Research Journal 2020. DOI: 10.5555/article.37) Tj ET"
+        let first = #"""
+        BT /F1 21 Tf 118 728 Td (Source Evidence for Article Identifiers) Tj ET
+        BT /F1 11 Tf 176 692 Td (Jane Example, Ada Smith) Tj ET
+        BT /F1 11 Tf 82 657 Td (Abstract: The article embeds a separately identified abstract.) Tj ET
+        BT /F1 10 Tf 82 640 Td (DOI: 10.5555/article.37.001) Tj ET
+        BT /F1 15 Tf 80 576 Td (Introduction) Tj ET
+        BT /F1 11 Tf 80 553 Td (We study information in the page margins.) Tj ET
+        """# + "\n" + footer
+        let middle = "BT /F1 11 Tf 80 550 Td (The discussion continues on another page.) Tj ET\n" + footer
+        let last = "BT /F1 11 Tf 80 550 Td (Closing remarks.) Tj ET\n" + footer
+        try withPDF(contents: [first, middle, last], information: "<< /DOI (10.5555/article.37.001) >>") { input, _ in
+            let article = try PaperDocument(url: input).parseArticle(options: .init(useOCR: false, detectVisuals: false))
+            XCTAssertEqual(article.frontMatter?.doi?.text, "10.5555/article.37")
+            let facts = try XCTUnwrap(article.information?.publication?.filter { $0.kind == .doi })
+            XCTAssertEqual(facts.map(\.value), ["10.5555/article.37"])
+            let places = facts.flatMap(\.evidence).flatMap(\.regions)
+            XCTAssertEqual(Set(places.map(\.pageIndex)), Set([0, 1, 2]))
+            XCTAssertTrue(article.sections?.flatMap { $0.blocks ?? [] }.contains {
+                $0.block.text?.contains("10.5555/article.37.001") == true
+            } == true)
+        }
+    }
+
     func testDuplicateTextRequiresTheSameLocation() throws {
         let first = try XCTUnwrap(TextLine(text: "A sentence may legitimately appear twice.",
                                            bounds: CGRect(x: 72, y: 183, width: 310, height: 10)))

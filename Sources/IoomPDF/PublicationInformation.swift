@@ -35,13 +35,27 @@ enum PublicationInformation {
         #"^Published in\s+(.+?)(?=,?\s+(?:Vol\.|Volume|18\d{2}\b|19\d{2}\b|20\d{2}\b)|$)"#
     )
     private static let proceedingsVolume = InformationText.pattern(#"\bPMLR\s+(\d+)(?:\s*[:,])\s*(?:(\d+[-–]\d+),?\s*)?((?:19|20)\d{2})?"#)
+    private static let citationCue = InformationText.pattern(
+        #"^(?:Citation|To cite this article|引用格式|本文引用|推荐引用)\s*[:：]"#
+    )
+    private static let citationContinuation = InformationText.pattern(
+        #"^(?:19|20)\d{2}\s*[,，;；]\s*\d{1,4}(?:\(\d+\))?\s*[:：]\s*[a-z]?\d"#
+    )
+    private static let doiCue = InformationText.pattern(#"\bDOI\s*[:：]|https?://(?:dx\.)?doi\.org/"#)
     private static let venueCue = InformationText.pattern(#"\b(?:conference|proceedings|symposium|workshop)\b|会议|研讨会"#)
 
     static func parse(front: PaperFrontMatter?, metadata: PaperPDFMetadata?, sidebar: [PaperText],
-                      margins: [PaperMargin], sections: [PaperSection], articleIndices: [Int])
+                      margins: [PaperMargin], sections: [PaperSection], articleIndices: [Int], firstPageSize: CGSize?)
         -> [PaperPublicationFact] {
         var result: [PaperPublicationFact] = []
         var indices: [String: Int] = [:]
+        var dois: [String: DOIClaim] = [:]
+        func addDOI(_ text: String, evidence: PaperEvidence, as kind: DOISource) {
+            for value in InformationText.normalizedDOIs(text) {
+                dois[value, default: DOIClaim()].sources.insert(kind)
+                dois[value, default: DOIClaim()].evidence.appendOccurrence(evidence)
+            }
+        }
         func add(_ kind: Kind, _ value: String, _ evidence: PaperEvidence) {
             let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { return }
@@ -79,14 +93,14 @@ enum PublicationInformation {
                     if let value = InformationText.capture(match, group, in: raw) { add(kind, value, evidence) }
                 }
             }
-            if isCitation, let doi = InformationText.normalizedDOI(raw) { add(.doi, doi, evidence) }
+            if isCitation { addDOI(raw, evidence: evidence, as: .citation) }
             if isCitation || !InformationText.matches(publicationLine, in: raw).isEmpty {
                 let years = InformationText.captures(InformationText.year, in: raw)
                 if Set(years).count == 1, let year = years.first { add(.year, year, evidence) }
             }
         }
 
-        if let doi = front?.doi, let value = InformationText.normalizedDOI(doi.text) { add(.doi, value, PaperEvidence(doi)) }
+        if let doi = front?.doi { addDOI(doi.text, evidence: PaperEvidence(doi), as: .frontMatter) }
         if let publication = front?.publication { read(publication) }
         for value in sidebar where value.regions.first?.pageIndex == 0 {
             let key = value.text.lowercased()
@@ -96,11 +110,47 @@ enum PublicationInformation {
                 read(value)
             }
         }
-        for (index, section) in sections.enumerated() where articleIndices[index] == 0 && section.kind == nil {
-            for block in section.blocks ?? [] {
-                guard block.region.pageIndex == 0, block.block.kind == .paragraph, let text = block.block.text,
-                      !InformationText.matches(firstPageCue, in: text).isEmpty else { continue }
-                read(PaperText(text: text, regions: block.regions))
+        if let height = firstPageSize?.height {
+            let headerLimit = min(height * 0.13, front?.title?.regions.first?.bounds.minY ?? height * 0.08)
+            for (index, section) in sections.enumerated() where articleIndices[index] == 0 && section.kind != .references {
+                let firstPage = (section.blocks ?? []).filter { $0.region.pageIndex == 0 && $0.block.kind == .paragraph }
+                var previousWasCitation = false
+                for block in firstPage {
+                    guard let text = block.block.text else { continue }
+                    let value = PaperText(text: text, regions: block.regions)
+                    let isCitation = !InformationText.matches(citationCue, in: text).isEmpty
+                    if isCitation || (previousWasCitation && !InformationText.matches(citationContinuation, in: text).isEmpty) {
+                        read(value, isCitation: true)
+                    } else if block.region.bounds.midY < headerLimit && text.count < 210
+                        && !InformationText.matches(doiCue, in: text).isEmpty {
+                        addDOI(text, evidence: PaperEvidence(value), as: .header)
+                    } else if section.kind == nil && !InformationText.matches(firstPageCue, in: text).isEmpty {
+                        read(value)
+                    }
+                    previousWasCitation = isCitation
+                }
+            }
+        }
+
+        // A running line is stronger evidence when its DOI recurs across pages. A DOI printed
+        // inside an abstract or near a figure does not get this document-level corroboration.
+        let identifiers = margins.filter { ($0.kind == .header || $0.kind == .footer)
+            && !InformationText.normalizedDOIs($0.text).isEmpty }
+        var pagesPerDOI: [String: Set<Int>] = [:]
+        for margin in identifiers {
+            for doi in InformationText.normalizedDOIs(margin.text) {
+                pagesPerDOI[doi, default: []].insert(margin.region.pageIndex)
+            }
+        }
+        for margin in identifiers {
+            let evidence = PaperEvidence(PaperText(text: margin.text, regions: [margin.region]))
+            for doi in InformationText.normalizedDOIs(margin.text) {
+                let pages = pagesPerDOI[doi] ?? []
+                if pages.contains(0), pages.count >= 2 {
+                    addDOI(doi, evidence: evidence, as: .runningMatter)
+                } else if margin.region.pageIndex == 0 && !InformationText.matches(doiCue, in: margin.text).isEmpty {
+                    addDOI(doi, evidence: evidence, as: .header)
+                }
             }
         }
         for margin in margins where margin.kind == .header && margin.region.pageIndex == 0
@@ -110,15 +160,39 @@ enum PublicationInformation {
         if let metadata {
             let fields = metadata.xmp.map { PublicationXMP.extract($0) } ?? []
             for (kind, value) in fields {
-                add(kind, value, PaperEvidence(source: .xmp, text: value))
+                let evidence = PaperEvidence(source: .xmp, text: value)
+                if kind == .doi {
+                    addDOI(value, evidence: evidence, as: .embedded)
+                } else {
+                    add(kind, value, evidence)
+                }
             }
-            // The existing DOI may come from either the Info dictionary or the XMP packet.
             if let raw = metadata.doi, let doi = InformationText.normalizedDOI(raw),
                !fields.contains(where: { $0.0 == .doi && $0.1 == doi }) {
-                add(.doi, doi, PaperEvidence(source: .pdfInfo, text: raw))
+                addDOI(doi, evidence: PaperEvidence(source: .pdfInfo, text: raw), as: .embedded)
+            }
+        }
+
+        if let highest = dois.values.map(\.priority).max() {
+            let selected = dois.filter { $0.value.priority == highest }
+            if selected.count == 1, let (doi, claim) = selected.first {
+                for evidence in claim.evidence { add(.doi, doi, evidence) }
             }
         }
         return result
+    }
+
+    private enum DOISource: Int {
+        case embedded = 1, frontMatter, header, citation, runningMatter
+    }
+
+    private struct DOIClaim {
+        var sources: Set<DOISource> = []
+        var evidence: [PaperEvidence] = []
+
+        var priority: Int {
+            (sources.map(\.rawValue).max() ?? 0) * 10 + sources.count
+        }
     }
 }
 

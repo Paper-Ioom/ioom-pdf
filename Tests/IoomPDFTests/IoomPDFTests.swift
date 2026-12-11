@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import PDFKit
 import XCTest
+import zlib
 @testable import IoomPDF
 
 final class IoomPDFTests: XCTestCase {
@@ -169,6 +170,12 @@ final class IoomPDFTests: XCTestCase {
         try withPDF(contents: [source], extraObjects: [image, mask, form]) { input, directory in
             let paper = try PaperDocument(url: input)
             let geometry = try paper.geometry(at: 0)
+            let resources = PDFRasterResources.estimate(geometry.page)
+            // The form references the same RGB object as the page. The mask also
+            // appears as an image resource in this fixture.
+            XCTAssertEqual(resources.estimatedBytes, 36)
+            XCTAssertEqual(resources.schedulingCost, 0)
+            XCTAssertFalse(resources.needsTiledRendering)
             let region = CGRect(x: 90, y: 175, width: 200, height: 195)
             let full = try geometry.bitmap(region: region, dpi: 72, grayscale: true)
             let tiled = try geometry.bitmap(region: region, dpi: 72, grayscale: true, tileSize: (47, 43))
@@ -209,7 +216,11 @@ final class IoomPDFTests: XCTestCase {
         stream
         \(pixels)endstream
         """
-        try withPDF(contents: [""], extraObjects: [image]) { input, _ in
+        let source = "q 120 0 0 80 57 300 cm /X1 Do Q"
+        try withPDF(contents: [source], extraObjects: [image]) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let placement = PDFImagePlacements.largeImages(on: try paper.geometry(at: 0))
+            XCTAssertEqual(placement, [CGRect(x: 57, y: 420, width: 120, height: 80)])
             let document = try XCTUnwrap(CGPDFDocument(input as CFURL))
             let page = try XCTUnwrap(document.page(at: 1))
             let content = CGPDFContentStreamCreateWithPage(page)
@@ -227,6 +238,144 @@ final class IoomPDFTests: XCTestCase {
             XCTAssertEqual(bytes[0], 0x3F)
             XCTAssertEqual(bytes[count - 1], 0xA2)
             withExtendedLifetime(document) {}
+        }
+    }
+
+    func testOpaqueMaskAnalysisPreservesTransparentImagesAndSourceDrawing() throws {
+        let count = 1_000_000
+        func deflate(_ bytes: Data) throws -> Data {
+            var length = compressBound(uLong(bytes.count))
+            var compressed = Data(count: Int(length))
+            let status = bytes.withUnsafeBytes { source in
+                compressed.withUnsafeMutableBytes { target in
+                    compress2(target.bindMemory(to: UInt8.self).baseAddress, &length,
+                              source.bindMemory(to: UInt8.self).baseAddress, uLong(bytes.count), Z_BEST_SPEED)
+                }
+            }
+            XCTAssertEqual(status, Z_OK)
+            return Data(compressed.prefix(Int(length)))
+        }
+        var colors = Data(count: count * 3)
+        colors.withUnsafeMutableBytes { raw in
+            let pixels = raw.bindMemory(to: UInt8.self)
+            for y in 0..<1000 {
+                for x in 0..<1000 {
+                    let offset = (y * 1000 + x) * 3
+                    pixels[offset] = UInt8(truncatingIfNeeded: (x / 9) * 13)
+                    pixels[offset + 1] = UInt8(truncatingIfNeeded: (y / 11) * 17)
+                    pixels[offset + 2] = 42
+                }
+            }
+        }
+        let color = try deflate(colors)
+        let opaque = try deflate(Data(repeating: 255, count: count))
+        var alpha = Data(repeating: 255, count: count)
+        alpha.resetBytes(in: 0..<(count / 2))
+        let translucent = try deflate(alpha)
+
+        let payloads = [color, opaque, color, translucent]
+        let labels = zip(["a", "b", "c", "d"], payloads).map { String(repeating: $0, count: $1.count) }
+        let properties = ["/DeviceRGB /SMask 7 0 R", "/DeviceGray", "/DeviceRGB /SMask 9 0 R", "/DeviceGray"]
+        let objects = zip(labels, properties).map { label, property in
+            """
+            << /Type /XObject /Subtype /Image /Width 1000 /Height 1000 /BitsPerComponent 8
+               /ColorSpace \(property) /Filter /FlateDecode /Length \(label.utf8.count) >>
+            stream
+            \(label)
+            endstream
+            """
+        }
+        let content = """
+        q 155.5 0 0 134.8 55.307 415.117 cm /X1 Do Q
+        q 155.5 0 0 134.8 230.1 415.1 cm /X3 Do Q
+        BT /F1 10 Tf 63 500 Td (Text over the first image.) Tj ET
+        BT /F1 10 Tf 55 370 Td (Literal /SMask 7 0 R inside page text.) Tj ET
+        """
+        try withPDF(contents: [content], extraObjects: objects) { input, _ in
+            var bytes = try Data(contentsOf: input)
+            for (label, payload) in zip(labels, payloads) {
+                let range = try XCTUnwrap(bytes.range(of: Data(label.utf8)))
+                bytes.replaceSubrange(range, with: payload)
+            }
+            try bytes.write(to: input)
+            let provider = try XCTUnwrap(CGDataProvider(data: bytes as CFData))
+            let original = try XCTUnwrap(CGPDFDocument(provider))
+            let analysis = try XCTUnwrap(PDFOpaqueMaskAnalysis.prepare(data: bytes, original: original, pages: [1]))
+            let alternate = try XCTUnwrap(analysis.open())
+            let before = try XCTUnwrap(original.page(at: 1))
+            let after = try XCTUnwrap(alternate.page(at: 1))
+
+            func hasMask(_ page: CGPDFPage, _ name: String) throws -> Bool {
+                let resources = try XCTUnwrap(pdfPageResources(page))
+                let images = try XCTUnwrap(pdfDictionary(resources, "XObject"))
+                let image = try XCTUnwrap(pdfStream(images, name))
+                let dictionary = try XCTUnwrap(CGPDFStreamGetDictionary(image))
+                return pdfHas(dictionary, "SMask")
+            }
+            XCTAssertTrue(try hasMask(before, "X1"))
+            XCTAssertFalse(try hasMask(after, "X1"))
+            XCTAssertTrue(try hasMask(after, "X3"))
+
+            let oldGeometry = try PageGeometry(reference: before, index: 0)
+            let newGeometry = try PageGeometry(reference: after, index: 0)
+            let originalBitmap = try oldGeometry.bitmap(region: oldGeometry.bounds, dpi: 72, grayscale: true)
+            let analysisBitmap = try newGeometry.bitmap(region: newGeometry.bounds, dpi: 72, grayscale: true)
+            let originalPixels = try XCTUnwrap(originalBitmap.data)
+            let analysisPixels = try XCTUnwrap(analysisBitmap.data)
+            XCTAssertEqual(originalBitmap.bytesPerRow, analysisBitmap.bytesPerRow)
+            XCTAssertEqual(memcmp(originalPixels, analysisPixels, originalBitmap.bytesPerRow * originalBitmap.height), 0)
+
+            let reader = try XCTUnwrap(analysis.reader())
+            let cached = try XCTUnwrap(reader.drawingPage(for: oldGeometry))
+            XCTAssertTrue(cached.canDrawWholePage)
+            let cachedResources = try XCTUnwrap(pdfPageResources(cached.page))
+            let cachedObjects = try XCTUnwrap(pdfDictionary(cachedResources, "XObject"))
+            let cachedFirst = try XCTUnwrap(pdfStream(cachedObjects, "X1"))
+            XCTAssertEqual(pdfName(CGPDFStreamGetDictionary(cachedFirst), "Subtype"), "Form")
+            XCTAssertTrue(try hasMask(cached.page, "X3"))
+            let cachedGeometry = try PageGeometry(reference: cached.page, index: 0)
+            let cachedBitmap = try cachedGeometry.bitmap(region: cachedGeometry.bounds, dpi: 72, grayscale: true)
+            let cachedPixels = try XCTUnwrap(cachedBitmap.data)
+            let stride = originalBitmap.bytesPerRow
+            XCTAssertEqual(cachedBitmap.bytesPerRow, stride)
+            XCTAssertEqual(memcmp(originalPixels, cachedPixels, stride * originalBitmap.height), 0)
+            let tiles = (width: 128, height: 160)
+            let tiled = try cachedGeometry.bitmap(region: cachedGeometry.bounds, dpi: 72, grayscale: true,
+                                                 tileSize: tiles)
+            let tiledPixels = try XCTUnwrap(tiled.data)
+            XCTAssertEqual(tiled.bytesPerRow, stride)
+            XCTAssertEqual(memcmp(originalPixels, tiledPixels, stride * originalBitmap.height), 0)
+            XCTAssertEqual(try Data(contentsOf: input), bytes)
+        }
+    }
+
+    func testRegionalInkVerifiesFigureEdgesAndPaintsUnresolvedInterior() throws {
+        let continuous = """
+        0 g 95 550 5 178 re f 280 550 6 178 re f 117 677 155 3 re f
+        """
+        let interrupted = """
+        0 g 95 700 5 28 re f 280 700 6 28 re f
+        95 550 5 45 re f 280 550 6 45 re f 125 635 130 26 re f
+        """
+        try withPDF(contents: [continuous, interrupted]) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let image = CGRect(x: 90, y: 70, width: 200, height: 190)
+            let search = CGRect(x: 90, y: 65, width: 200, height: 205)
+            let rule = CGRect(x: 118, y: 118, width: 150, height: 8)
+            for index in 0..<2 {
+                let geometry = try paper.geometry(at: index)
+                let full = try InkMap(geometry: geometry)
+                let regional = try InkMap(geometry: geometry, regional: true, imageBounds: [image])
+                let exact = full.bands(in: search, joiningGap: 25)
+                XCTAssertEqual(exact.count, index == 0 ? 1 : 3)
+                XCTAssertEqual(regional.bands(in: search, joiningGap: 25, around: image), exact)
+                if index == 0 {
+                    XCTAssertTrue(regional.hasFigureEvidence(in: try XCTUnwrap(exact.first), text: []))
+                    let expectedRules = full.horizontalRules(in: rule)
+                    XCTAssertFalse(expectedRules.isEmpty)
+                    XCTAssertEqual(regional.horizontalRules(in: rule), expectedRules)
+                }
+            }
         }
     }
 
@@ -733,6 +882,44 @@ final class IoomPDFTests: XCTestCase {
             XCTAssertTrue(overlay.contains("PAGE NUMBER"))
             XCTAssertTrue(overlay.contains("CONTINUED"))
             XCTAssertTrue(overlay.contains("FOOTNOTE *"))
+        }
+    }
+
+    func testSampledMarginsPreserveCrossPageTextAndFootnoteLinks() throws {
+        let first = """
+        BT /F1 10 Tf 80 211 Td (This paragraph has already introduced several examples that can be) Tj ET
+        """
+        let continuation = """
+        BT /F1 10 Tf 77 706 Td (read independently in the source material.* A new sentence follows.) Tj ET
+        BT /F1 10 Tf 77 642 Td (We describe an additional case that helps verify the reading order.) Tj ET
+        BT /F1 7 Tf 87 124 Td (* The note belongs to the first paragraph.) Tj ET
+        """
+        let contents = [first] + (1..<10).map { index in
+            let body = index == 1 ? continuation
+                : "BT /F1 10 Tf 80 605 Td (This paragraph identifies source page \(index + 1).) Tj ET"
+            return """
+            BT /F1 8 Tf 80 758 Td (Repeated publication title) Tj ET
+            \(body)
+            BT /F1 8 Tf 80 34 Td (Collected notes \(48 + index)) Tj ET
+            """
+        }
+        try withPDF(contents: contents) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let serial = try paper.parseArticle(options: .init(detectVisuals: false, maxConcurrentPages: 1))
+            for workers in [2, 4] {
+                let article = try paper.parseArticle(options: .init(detectVisuals: false, maxConcurrentPages: workers))
+                XCTAssertEqual(try encoder.encode(article), try encoder.encode(serial))
+            }
+
+            let margins = try XCTUnwrap(serial.margins)
+            XCTAssertEqual(margins.filter { $0.kind == .header }.map(\.region.pageIndex), Array(1..<10))
+            XCTAssertEqual(margins.filter { $0.kind == .footer }.map(\.text), (49...57).map { "Collected notes \($0)" })
+            let firstBlock = try XCTUnwrap(serial.sections?.first?.blocks?.first)
+            XCTAssertEqual(firstBlock.regions.map(\.pageIndex), [0, 1])
+            XCTAssertEqual(serial.footnoteLinks?.map(\.marker), ["*"])
+            XCTAssertEqual(serial.footnoteLinks?.map { $0.backlinks.count }, [1])
         }
     }
 

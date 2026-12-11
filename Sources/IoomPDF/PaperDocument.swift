@@ -150,26 +150,57 @@ public final class PaperDocument {
     public var pdfMetadata: PaperPDFMetadata? { document.documentRef.map(PaperPDFMetadata.init) }
 
     public func parsePage(at index: Int, options: ParseOptions = .init()) throws -> PaperPage {
-        try readPage(at: index, options: options, margins: [], recognizeFront: false).page
+        guard options.detectVisuals, (0..<pageCount).contains(index),
+              let reference = document.documentRef, let page = reference.page(at: index + 1) else {
+            return try readPage(at: index, options: options, margins: [], recognizeFront: false).page
+        }
+        let resources = PDFRasterResources.estimate(page)
+        let analysis = resources.needsTiledRendering && resources.canSimplifySoftMasks
+            ? PDFOpaqueMaskAnalysis.prepare(data: data, original: reference, pages: [index + 1])?.reader() : nil
+        return try readPage(at: index, options: options, margins: [], recognizeFront: false,
+                            rasterResources: resources, analysisReader: analysis).page
     }
 
     typealias ParsedPage = (page: PaperPage, frontMatter: PaperFrontMatter?)
 
     func readArticlePages(options: ParseOptions) throws -> [ParsedPage] {
-        let margins = runningMatter()
         let count = pageCount
         let cpus = ProcessInfo.processInfo.activeProcessorCount
         let automatic = min(4, max(1, count / 4))
         let workers = max(1, min(options.maxConcurrentPages ?? automatic, count, cpus))
-        let read: @Sendable (PaperDocument, Int) throws -> ParsedPage = { reader, index in
-            try reader.readPage(at: index, options: options, margins: margins, recognizeFront: index == 0)
+        let reference = options.detectVisuals || (workers > 1 && options.useOCR) ? document.documentRef : nil
+        let rasterPlan = reference.map { reference in
+            (1...count).map { reference.page(at: $0).map(PDFRasterResources.estimate) }
         }
-        guard workers > 1 else { return try (0..<count).map { try read(self, $0) } }
-
-        let work = PageWork(count: count)
+        let maskPages: [Int]
+        if options.detectVisuals, let rasterPlan {
+            maskPages = rasterPlan.enumerated().compactMap { index, estimate -> Int? in
+                guard let estimate, estimate.needsTiledRendering, estimate.canSimplifySoftMasks else { return nil }
+                return index + 1
+            }
+        } else {
+            maskPages = []
+        }
+        let rasterCosts = workers > 1 ? rasterPlan?.map { $0?.schedulingCost ?? 0 } ?? [] : []
+        let work = PageWork(count: count, rasterCosts: rasterCosts, preparesAnalysis: !maskPages.isEmpty)
         let readAvailable: @Sendable (PaperDocument) -> Void = { reader in
-            while let index = work.takePage() {
-                work.finish(Result { try read(reader, index) }, at: index)
+            while let index = work.takeSample() {
+                work.finishSample(reader.sampleMargins(at: index), at: index)
+            }
+            let margins = work.repeatedMargins()
+            var analysisReader: PDFOpaqueMaskAnalysis.Reader?
+            var openedAnalysis = maskPages.isEmpty
+            while let (index, lines) = work.takePage() {
+                let resources = rasterPlan?[index]
+                if !openedAnalysis, resources?.needsTiledRendering == true {
+                    analysisReader = work.openAnalysis()
+                    openedAnalysis = true
+                }
+                work.finish(Result {
+                    try reader.readPage(at: index, options: options, margins: margins,
+                                        recognizeFront: index == 0, preparedLines: lines,
+                                        rasterResources: resources, analysisReader: analysisReader)
+                }, at: index)
             }
         }
         let source = data
@@ -184,19 +215,23 @@ public final class PaperDocument {
                 }
             }
         }
+        if let reference, !maskPages.isEmpty {
+            // Verify opaque masks while the other readers gather their margin samples.
+            let analysis = PDFOpaqueMaskAnalysis.prepare(data: data, original: reference, pages: maskPages)
+            work.finishAnalysis(analysis)
+        }
         readAvailable(self)
         group.wait()
         return try work.orderedPages()
     }
 
-    func readPage(at index: Int, options: ParseOptions, margins: Set<RunningLine>, recognizeFront: Bool)
+    private func readPage(at index: Int, options: ParseOptions, margins: Set<RunningLine>, recognizeFront: Bool,
+                          preparedLines: [TextLine]? = nil, rasterResources: PDFRasterResources? = nil,
+                          analysisReader: PDFOpaqueMaskAnalysis.Reader? = nil)
         throws -> ParsedPage {
         try autoreleasepool {
-            guard (0..<pageCount).contains(index), let page = document.page(at: index) else {
-                throw PaperError.invalidPage(index)
-            }
-            let geometry = try PageGeometry(page: page, index: index)
-            var lines = nativeLines(page, geometry: geometry)
+            let (page, geometry) = try sourcePage(at: index)
+            var lines = preparedLines ?? nativeLines(page, geometry: geometry)
             var scan: ScanOCR.Page?
             var usedOCR = false
             var ocrError: String?
@@ -249,9 +284,11 @@ public final class PaperDocument {
             let bottom = footerTop.map { $0 - 4 } ?? geometry.size.height
             let layout = PageLayout(lines: lines, size: geometry.size,
                                     topLimit: top, bottomLimit: bottom, preferredGutter: initial?.split)
+            let analysis = rasterResources?.needsTiledRendering == true && rasterResources?.canSimplifySoftMasks == true
+                ? analysisReader : nil
             let visuals = options.detectVisuals ? try layout.findVisuals(
                 geometry: geometry, cellText: usedOCR ? nil : { page.selection(for: geometry.pdfRect($0))?.string },
-                characters: usedOCR ? nil : readCharacters
+                characters: usedOCR ? nil : readCharacters, rasterResources: rasterResources, analysis: analysis
             ) : []
             let pageLayout = layout.compose(visuals: visuals, firstPage: index == 0 && front?.front.title == nil,
                                             classifyLocalTitles: usedOCR,
@@ -268,31 +305,26 @@ public final class PaperDocument {
         }
     }
 
-    func runningMatter() -> Set<RunningLine> {
-        guard pageCount >= 3 else { return [] }
-        let count = min(8, pageCount - 1)
-        var occurrences: [RunningLine: Int] = [:]
-        for offset in 0..<count {
-            autoreleasepool {
-                let index = 1 + offset * (pageCount - 2) / (count - 1)
-                guard let page = document.page(at: index), let geometry = try? PageGeometry(page: page, index: index)
-                else { return }
-                let height = geometry.size.height * RunningLine.marginFraction
-                let top = CGRect(x: 0, y: 0, width: geometry.size.width, height: height)
-                let bottom = top.offsetBy(dx: 0, dy: geometry.size.height - height)
-                let pageMargins = [top, bottom].flatMap { area in
-                    let selection = page.selection(for: geometry.pdfRect(area))
-                    return (selection?.selectionsByLine() ?? []).compactMap { selection -> RunningLine? in
-                        guard let text = selection.string,
-                              let line = TextLine(text: text, bounds: geometry.upright(selection.bounds(for: page)))
-                        else { return nil }
-                        return RunningLine(line, size: geometry.size)
-                    }
+    private func sampleMargins(at index: Int) -> PageMarginSample? {
+        autoreleasepool {
+            guard let (page, geometry) = try? sourcePage(at: index) else { return nil }
+            let lines = nativeLines(page, geometry: geometry)
+            // Edge selections can truncate a line differently from the full text layer.
+            // Read them from the same warmed PDFKit page to preserve the margin keys.
+            let height = geometry.size.height * RunningLine.marginFraction
+            let top = CGRect(x: 0, y: 0, width: geometry.size.width, height: height)
+            let bottom = top.offsetBy(dx: 0, dy: geometry.size.height - height)
+            let pageMargins = [top, bottom].flatMap { area in
+                let selection = page.selection(for: geometry.pdfRect(area))
+                return (selection?.selectionsByLine() ?? []).compactMap { selection -> RunningLine? in
+                    guard let text = selection.string,
+                          let line = TextLine(text: text, bounds: geometry.upright(selection.bounds(for: page)))
+                    else { return nil }
+                    return RunningLine(line, size: geometry.size)
                 }
-                for key in Set(pageMargins) { occurrences[key, default: 0] += 1 }
             }
+            return PageMarginSample(lines: lines, margins: Set(pageMargins))
         }
-        return Set(occurrences.compactMap { key, count in count >= 2 ? key : nil })
     }
 
     /// Draws an upright PDF region into a rectangle in a Quartz context (origin at bottom left).
@@ -342,10 +374,14 @@ public final class PaperDocument {
     }
 
     func geometry(at index: Int) throws -> PageGeometry {
+        try sourcePage(at: index).geometry
+    }
+
+    private func sourcePage(at index: Int) throws -> (page: PDFPage, geometry: PageGeometry) {
         guard (0..<pageCount).contains(index), let page = document.page(at: index) else {
             throw PaperError.invalidPage(index)
         }
-        return try PageGeometry(page: page, index: index)
+        return (page, try PageGeometry(page: page, index: index))
     }
 
     private func nativeLines(_ page: PDFPage, geometry: PageGeometry) -> [TextLine] {
@@ -376,26 +412,123 @@ public final class PaperDocument {
     }
 }
 
+private struct PageMarginSample {
+    let lines: [TextLine]
+    let margins: Set<RunningLine>
+}
+
 private final class PageWork: @unchecked Sendable {
-    private let lock = NSLock()
-    private var next = 0
+    // This is a budget for estimated source decode work. Raster analysis draws clips,
+    // so the sum of these estimates can be much larger than the process's peak RSS.
+    private static let decodeCapacity = 512 * 1024 * 1024
+    private let lock = NSCondition()
+    private let pendingSamples = DispatchGroup()
+    private let pendingAnalysis = DispatchGroup()
+    private var analysis: PDFOpaqueMaskAnalysis?
+    private let sampleIndices: [Int]
+    private var nextSample = 0
+    private var marginOccurrences: [RunningLine: Int] = [:]
+    private var preparedLines: [Int: [TextLine]] = [:]
+    private let heavyPages: [Int]
+    private let regularPages: [Int]
+    private let rasterCharges: [Int]
+    private var nextHeavy = 0
+    private var nextRegular = 0
+    private var decodeAvailable = PageWork.decodeCapacity
+    private var firstFailure: Int
     private var pages: [Result<PaperDocument.ParsedPage, Error>?]
 
-    init(count: Int) { pages = Array(repeating: nil, count: count) }
+    init(count: Int, rasterCosts: [Int], preparesAnalysis: Bool) {
+        let priority = rasterCosts.indices.filter { rasterCosts[$0] > 0 }.sorted {
+            let first = rasterCosts[$0], second = rasterCosts[$1]
+            return first == second ? $0 < $1 : first > second
+        }
+        heavyPages = priority
+        regularPages = priority.isEmpty ? Array(0..<count) : rasterCosts.indices.filter { rasterCosts[$0] == 0 }
+        // An oversized page can always run once all other heavy pages have finished.
+        rasterCharges = priority.isEmpty ? [] : rasterCosts.map { min($0, Self.decodeCapacity) }
+        firstFailure = count
+        pages = Array(repeating: nil, count: count)
+        if count >= 3 {
+            let sampleCount = min(8, count - 1)
+            sampleIndices = (0..<sampleCount).map { 1 + $0 * (count - 2) / (sampleCount - 1) }
+        } else {
+            sampleIndices = []
+        }
+        for _ in sampleIndices { pendingSamples.enter() }
+        if preparesAnalysis { pendingAnalysis.enter() }
+    }
 
-    func takePage() -> Int? {
+    func finishAnalysis(_ source: PDFOpaqueMaskAnalysis?) {
+        lock.withLock { analysis = source }
+        pendingAnalysis.leave()
+    }
+
+    func openAnalysis() -> PDFOpaqueMaskAnalysis.Reader? {
+        pendingAnalysis.wait()
+        let source = lock.withLock { analysis }
+        return source?.reader()
+    }
+
+    func takeSample() -> Int? {
         lock.withLock {
-            guard next < pages.count else { return nil }
-            defer { next += 1 }
-            return next
+            guard nextSample < sampleIndices.count else { return nil }
+            defer { nextSample += 1 }
+            return sampleIndices[nextSample]
+        }
+    }
+
+    func finishSample(_ result: PageMarginSample?, at index: Int) {
+        defer { pendingSamples.leave() }
+        guard let result else { return }
+        lock.withLock {
+            preparedLines[index] = result.lines
+            for key in result.margins { marginOccurrences[key, default: 0] += 1 }
+        }
+    }
+
+    func repeatedMargins() -> Set<RunningLine> {
+        pendingSamples.wait()
+        return lock.withLock { Set(marginOccurrences.compactMap { key, count in count >= 2 ? key : nil }) }
+    }
+
+    func takePage() -> (index: Int, lines: [TextLine]?)? {
+        lock.withLock {
+            while true {
+                while nextHeavy < heavyPages.count, heavyPages[nextHeavy] >= firstFailure { nextHeavy += 1 }
+                if nextHeavy < heavyPages.count {
+                    let index = heavyPages[nextHeavy]
+                    let charge = rasterCharges[index]
+                    if charge <= decodeAvailable {
+                        decodeAvailable -= charge
+                        nextHeavy += 1
+                        return (index, preparedLines.removeValue(forKey: index))
+                    }
+                }
+                if nextRegular < regularPages.count, regularPages[nextRegular] < firstFailure {
+                    let index = regularPages[nextRegular]
+                    nextRegular += 1
+                    return (index, preparedLines.removeValue(forKey: index))
+                }
+                guard nextHeavy < heavyPages.count else { return nil }
+                // Wait once the only remaining work requires budget held by another reader.
+                lock.wait()
+            }
         }
     }
 
     func finish(_ result: Result<PaperDocument.ParsedPage, Error>, at index: Int) {
         lock.withLock {
             pages[index] = result
-            // Pages before a failure have already been assigned. Let those finish first.
-            if case .failure = result { next = pages.count }
+            let released = rasterCharges.isEmpty ? 0 : rasterCharges[index]
+            decodeAvailable += released
+            // A prioritized page can fail before an earlier source page has started.
+            if case .failure = result {
+                firstFailure = min(firstFailure, index)
+                lock.broadcast()
+            } else if released > 0 {
+                lock.broadcast()
+            }
         }
     }
 
@@ -438,6 +571,10 @@ struct PageGeometry {
 
     init(page: PDFPage, index: Int) throws {
         guard let reference = page.pageRef else { throw PaperError.invalidPage(index) }
+        try self.init(reference: reference, index: index)
+    }
+
+    init(reference: CGPDFPage, index: Int) throws {
         let crop = reference.getBoxRect(.cropBox).intersection(reference.getBoxRect(.mediaBox))
         guard crop.isFiniteRegion else { throw PaperError.invalidPage(index) }
         let quarterTurn = reference.rotationAngle % 180 != 0
@@ -466,6 +603,15 @@ struct PageGeometry {
         guard clipped.isFiniteRegion else { throw PaperError.invalidRegion }
         let scale = min(destination.width / clipped.width, destination.height / clipped.height)
         guard scale.isFinite, scale > 0 else { throw PaperError.invalidRegion }
+        paint(clipped: clipped, scale: scale, in: destination, to: context)
+    }
+
+    func paintPage(in canvas: CGRect, to context: CGContext) {
+        let scale = min(canvas.width / size.width, canvas.height / size.height)
+        paint(clipped: bounds, scale: scale, in: canvas, to: context)
+    }
+
+    private func paint(clipped: CGRect, scale: CGFloat, in destination: CGRect, to context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: destination)
@@ -485,7 +631,7 @@ struct PageGeometry {
     }
 
     func bitmap(region: CGRect, dpi: Double, grayscale: Bool,
-                tileSize: (width: Int, height: Int)? = nil) throws -> CGContext {
+                tileSize: (width: Int, height: Int)? = nil, drawPage: Bool = true) throws -> CGContext {
         guard region.isFiniteRegion, dpi.isFinite, dpi > 0 else { throw PaperError.invalidRegion }
         let clipped = bounds.intersection(region)
         guard clipped.isFiniteRegion else { throw PaperError.invalidRegion }
@@ -502,6 +648,7 @@ struct PageGeometry {
         let canvas = CGRect(x: 0, y: 0, width: width, height: height)
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(canvas)
+        guard drawPage else { return context }
         if let tileSize {
             // Clip in bitmap pixels and use the same page transform in every tile.
             for y in stride(from: 0, to: height, by: tileSize.height) {

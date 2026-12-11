@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import IoomPDF
 
-private let version = "v0.1"
+private let version = "v0.1.5"
 
 private let usage = """
 Usage: ioom-pdf <paper.pdf> [-o <path>] [options]

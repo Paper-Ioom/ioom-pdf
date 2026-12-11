@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/ioom-pdf-logo-dark.png">
-    <img src="docs/images/ioom-pdf-logo.png" width="144" height="144" alt="Ioom PDF logo, a black bear holding three sheets of paper">
+    <img src="docs/images/ioom-pdf-logo.png" width="144" height="144" alt="Ioom PDF logo, a black bear holding papers beside a small black cube">
   </picture>
 </p>
 

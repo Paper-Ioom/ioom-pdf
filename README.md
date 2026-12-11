@@ -1,138 +1,142 @@
-# Ioom PDF
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/ioom-pdf-logo-dark.png">
+    <img src="docs/images/ioom-pdf-logo.png" width="144" height="144" alt="Ioom PDF logo, a black bear holding three sheets of paper">
+  </picture>
+</p>
 
-Ioom PDF is a local Swift engine for parsing scholarly PDFs on macOS. It targets journal articles, conference papers, and preprints in common single- and multi-column layouts. Reading apps, reference managers, and indexing tools can consume the results through a Swift API or as structured JSON.
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/ioom-pdf-wordmark-dark.png">
+    <img src="docs/images/ioom-pdf-wordmark.png" width="190" height="45" alt="Ioom PDF">
+  </picture>
+</h1>
 
-The parser reconstructs reading order, recognizes article metadata and document structure, and keeps page coordinates so an application can highlight or crop content in the source PDF.
+<p align="center">
+  <strong>A lightweight, on-device PDF engine for scholarly papers on macOS.</strong><br>
+  Parse digital and scanned papers into structured JSON or Markdown.
+</p>
+
+- **Native Swift core.** PDFKit reads text and geometry. Vision runs OCR locally when a page has no usable text layer.
+- **Paper structure.** Recover titles, authors, affiliations, abstracts, funding, sections, figures, tables, equations, pseudocode, and linked footnotes where the source supports them.
+- **Source fidelity.** Export editable table cells and preserve detected spans, bold, and underlines. Show figure previews as SVG where supported, or request exact PDF crops.
+- **Optional LaTeX.** Recognize inline and displayed math locally, with original display numbers and source positions.
+
+## Layout examples
+
+<table>
+<tr>
+<th>Two columns and equations</th>
+<th>Front matter and funding</th>
+<th>Image-only page with OCR</th>
+</tr>
+<tr>
+<td><a href="docs/images/layout-fedbat.webp"><img width="300" src="docs/images/layout-fedbat.webp" alt="FedBAT page 3 with two reading columns, numbered prose blocks, and orange equation boxes"></a></td>
+<td><a href="docs/images/layout-publication.webp"><img width="300" src="docs/images/layout-publication.webp" alt="Kass et al. page 1 with purple boxes for title, authors, affiliation, and funding sidebar"></a></td>
+<td><a href="docs/images/layout-scan.webp"><img width="300" src="docs/images/layout-scan.webp" alt="Image-only page 2 of Grimm et al. with OCR paragraphs marked by blue boxes"></a></td>
+</tr>
+</table>
+
+The CLI draws these overlays on the PDF. Numbers show reading order, colors identify block types, and dashed guides show column divisions. Open a panel to inspect the labels at full size. [Image credits](docs/benchmark.md#layout-examples)
 
 ## Quick start
 
-Requires macOS 13 or later and a Swift 5.9 or newer toolchain. From the repository root, build and run the CLI.
+Requires macOS 13 or later and Swift 5.9 or later.
 
-~~~sh
+```sh
+git clone https://github.com/theorionaltas/ioom-pdf.git
+cd ioom-pdf
 swift build -c release
 .build/release/ioom-pdf paper.pdf
-~~~
+```
 
-The default command writes `paper.json` next to `paper.pdf`. Use `-o -` to stream JSON to another process. Progress and OCR diagnostics go to standard error.
+The default command writes `paper.json` next to the PDF. Use `-o -` to stream JSON to stdout. Progress and OCR diagnostics go to stderr.
 
-~~~sh
-.build/release/ioom-pdf paper.pdf -o -
-~~~
+```sh
+# Export Markdown with visual assets and a PDF showing the detected layout.
+.build/release/ioom-pdf paper.pdf -o paper.md --layout-pdf layout.pdf
+
+# Use source PDF crops for figures.
+.build/release/ioom-pdf paper.pdf -o paper.md --figure-format pdf
+
+# Install the optional local LaTeX worker and include its results.
+python3 tools/install_formula_ocr.py
+.build/release/ioom-pdf paper.pdf --latex -o paper-latex.json
+```
+
+Markdown assets are saved next to the file in a directory such as `paper-assets/`. The default figure path keeps supported vectors in SVG and source image resolution where it can reuse embedded images. Complex drawing operations can fall back to a PNG preview. LaTeX setup requires Python 3.11 or later and downloads model weights. Recognition runs locally after setup.
 
 | Option | Effect |
 | --- | --- |
-| `-o PATH` | Write to the given path. Use `-` for JSON on standard output. |
-| `--format json\|markdown` | Select an output format explicitly. A `.md` or `.markdown` path selects Markdown automatically. |
-| `--no-ocr` | Skip Vision OCR on pages without usable text. |
-| `--ocr-language en-US --ocr-language zh-Hans` | Pass one or more languages to Vision OCR. |
+| `--format json\|markdown` | Pick an output format. A `.md` or `.markdown` path selects Markdown automatically. |
+| `--jobs N` | Cap concurrent page readers. Automatic parallelism scales up to four readers. |
+| `--no-ocr` / `--ocr-language TAG` | Disable Vision OCR or add a recognition language such as `en-US` or `zh-Hans`. |
 | `--text-only` | Skip visual block detection. |
-| `--jobs N` | Limit the number of concurrent page readers. The automatic limit is four. |
-| `--latex` | Include local formula recognition results in JSON or render them in Markdown. |
+| `--figure-format auto\|pdf\|png` | Select Markdown figure assets. |
 | `--overwrite` | Replace an existing output file. |
-| `--version` | Show the CLI version. |
+
+See `ioom-pdf --help` for all options.
 
 ## Architecture
 
-```mermaid
-flowchart TB
-    accTitle: Ioom PDF system architecture
-    accDescr: macOS apps and the CLI share the IoomPDF Swift library. The library returns typed page and article models and exposes source region rendering. The CLI writes JSON or a Markdown preview.
+![Ioom PDF architecture with Swift and CLI entry points, a native document engine, and JSON and Markdown output](docs/images/architecture.png)
 
-    swift_app["Swift application"] --> document
-    cli["ioom-pdf CLI"] --> document
-
-    subgraph library["IoomPDF Swift library"]
-        document["PaperDocument<br/>PDFKit and Vision"] --> page_model["Page parsing<br/>PaperPage"]
-        page_model --> article_model["Article assembly<br/>PaperArticle"]
-        document --> region_rendering["Source region rendering<br/>Core Graphics"]
-    end
-
-    article_model --> json_output["Structured JSON<br/>File or standard output"]
-    article_model --> preview["Markdown preview"]
-    region_rendering --> preview
-    formula_ocr -.-> json_output
-    formula_ocr["Optional local formula recognition"] -.-> preview
-```
-
-The `IoomPDF` library exposes `PaperDocument` as its entry point. Swift callers can inspect individual pages, parse a complete article, or render a source region. The CLI builds on the same library and serializes `PaperArticle` to JSON.
+The CLI and macOS apps use the same Swift library. `PaperDocument` exposes per-page blocks, the assembled article, and drawing methods for the corresponding source regions. A caller can keep the parsed model and render a figure or highlight a paragraph on demand.
 
 ## Parsing workflow
 
-```mermaid
-flowchart TB
-    accTitle: Scholarly PDF parsing workflow
-    accDescr: The parser samples recurring page margins, reads each page with PDFKit or Vision OCR, reconstructs its layout, and assembles the article in source page order.
+![Parsing flow from PDF metadata and native text or Vision OCR to classified blocks, reading order, article assembly, and export](docs/images/parsing-workflow.png)
 
-    input_pdf(["Local scholarly PDF"]) --> sample_margins["Sample repeated headers and footers"]
-    sample_margins --> native_text["Read page text and positions with PDFKit"]
-    native_text --> use_ocr{"OCR enabled and text unusable?"}
-    use_ocr -->|No| page_layout["Identify page margins, first-page metadata,<br/>visual blocks, and reading order"]
-    use_ocr -->|Yes| vision_ocr["Run local Vision OCR"]
-    vision_ocr -->|Text or native fallback| page_layout
-    vision_ocr -->|Error with visuals enabled| scan_region["Keep a scannedPage block and record the error"]
-    page_layout --> assemble["Assemble pages in order<br/>Reflow text, group sections, and resolve links"]
-    scan_region --> assemble
-    assemble --> article(["PaperArticle"])
-```
+The engine samples recurring page margins before reading pages. It classifies blocks within vertical reading bands, attaches captions to visual regions, then assembles the pages in source order. Assembly rejoins split paragraphs and resolves footnote and object references when their targets can be identified.
 
-For a whole article, independent PDFKit readers can process pages in parallel. Each page is laid out using column gaps and content that spans columns. Assembly restores page order, joins text that continues across columns or pages, and links references when it can identify their targets.
+## Comparison on Apple Silicon
+
+Measured on an Apple M2 Pro with 16 GB of RAM. Each tool exported local JSON from the same 22-page FedBAT paper and the same two image-only PLOS pages. Time is the median of three separate process runs after one warm-up. RSS is the highest peak observed across the three runs. The comparison excludes LaTeX recognition and image previews.
+
+| Parser | FedBAT time | FedBAT peak RSS | Scan time | Scan peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| **Ioom PDF v0.1** | 0.77 s | 155.9 MiB | **0.86 s** | **125.9 MiB** |
+| [LiteParse](https://github.com/run-llama/liteparse) 2.23.3 | **0.39 s** | **100.7 MiB** | 1.18 s | 183.8 MiB |
+| [PyMuPDF4LLM](https://pymupdf.readthedocs.io/en/latest/pymupdf4llm/index.html) 2.2 | 9.95 s | 778.8 MiB | 3.46 s | 458.2 MiB |
+| [Docling](https://github.com/docling-project/docling) 2.158.0 | 19.85 s | 3,072.5 MiB | 10.30 s | 1,380.6 MiB |
+
+| Parser | Reading order pairs | FedBAT Table 1 cells | Scan character error ↓ |
+| --- | ---: | ---: | ---: |
+| **Ioom PDF v0.1** | 45/45 | 12/12 | 0.05% |
+| LiteParse | 34/45 | — | 0.00% |
+| PyMuPDF4LLM | 45/45 | 12/12 | 0.00% |
+| Docling | 45/45 | 12/12 | 0.05% |
+
+The checks cover ten reading anchors on one two-column page, twelve numeric cells in two rows, and 1,987 normalized characters from three scan paragraphs. The tested LiteParse CLI JSON omitted typed table cells, so the table score is unavailable for that output. These are sample-level results. The tools export different JSON detail, and the scan was created by rasterizing a clean PDF. [Setup, raw timings, and scoring method](docs/benchmark.md)
 
 ## Swift integration
 
-Add this repository as a Swift package dependency and link your application target to `IoomPDF`. Call `parseArticle()` for the entire document or `parsePage(at:)` for an individual page. Both results conform to `Encodable`.
+Add the repository as a Swift package in Xcode and link your app to the `IoomPDF` product. Use the `main` branch as the dependency rule.
 
-~~~swift
+```swift
 import Foundation
 import IoomPDF
 
 let document = try PaperDocument(url: URL(fileURLWithPath: "/path/to/paper.pdf"))
 let article = try document.parseArticle()
 let json = try JSONEncoder().encode(article)
-~~~
+```
 
-Use a block's `region.pageIndex` and `region.bounds` with `pdfRegion(page:bounds:)` to produce a scalable PDF crop, or with `drawRegion(page:bounds:in:to:)` to draw into a Core Graphics context. Call methods on each `PaperDocument` instance serially. Set `ParseOptions.maxConcurrentPages` to control concurrency within a whole-article parse.
+Call `parsePage(at:)` for a single page. Use a block's `region.pageIndex` and `region.bounds` with `pdfRegion(page:bounds:)` for a PDF crop or `drawRegion(page:bounds:in:to:)` for a Core Graphics context. Call methods on each `PaperDocument` instance serially. `ParseOptions.maxConcurrentPages` controls concurrency inside a whole-article parse.
 
-## JSON output
+## JSON structure
 
 | Field | Contents |
 | --- | --- |
-| `schemaVersion`, `sourceFileName` | JSON schema version and the source PDF's file name. |
-| `pdfMetadata` | PDF version, embedded title, author, subject, keywords, creator, producer, dates, DOI, additional scalar Info attributes, and the XMP packet if available. |
-| `frontMatter` | Title, authors, affiliations, DOI, publication information, abstract, keywords, and correspondence details found on the page. |
-| `sections` | Reading-ordered sections and blocks, including paragraphs, figures, tables, displayed equations, and pseudocode. A recognized title within a multi-article PDF has `startsArticle` set to `true`. |
-| `funding`, `publicationSidebar` | Detected funding statements and award identifiers, along with publication information set apart in a sidebar. |
-| `footnotes`, `footnoteLinks`, `margins` | Footnote text and link targets, plus detected headers, footers, and page numbers. |
-| `pages` | Page dimensions, per-page OCR status, and reading bands with column gutter positions. |
-| `formulas` | Optional LaTeX results with the source locations, UTF-16 text ranges, and original display equation numbers. |
-| `pageCount`, `ocrPageCount`, `emptyPageCount`, `ocrErrors` | Page totals and OCR diagnostics. OCR errors are keyed by zero-based page index. |
+| `pdfMetadata`, `frontMatter` | Embedded PDF metadata and detected article metadata such as author names, affiliations, DOI, abstract, and keywords. |
+| `sections` | Ordered headings and blocks with source regions. Visual blocks can include captions, table cells, or structured algorithm lines. |
+| `funding`, `publicationSidebar` | Funding statements, award identifiers, and publication sidebar text. |
+| `footnotes`, `footnoteLinks`, `margins` | Footnote definitions and backlinks, headers, footers, and page numbers. |
+| `pages`, `ocrErrors` | Page dimensions, OCR status, reading bands, gutter positions, and per-page OCR errors. |
+| `formulas` | Optional LaTeX with display equation numbers, source positions, and inline UTF-16 ranges. |
 
-Optional fields are omitted when the parser cannot identify them. `pdfMetadata` dates are ISO 8601 timestamps in UTC. XMP text is included for streams up to 1 MiB. Page, section, block, footnote, and algorithm line indexes start at zero. Coordinates are in PDF points from the top-left of the upright, visible page. A rectangle is encoded as `[[x, y], [width, height]]`. Text reference ranges are encoded as `[location, length]` in UTF-16 code units.
-
-Block data can include figure captions, editable table cells, pseudocode line numbers and indentation, and equation regions with detected equation numbers. Use the original PDF and the exported regions to draw figures or inspect an equation crop. With `--latex`, `formulas.display` points to equation blocks by section and block index. `formulas.inline` points to its owning abstract, paragraph, caption, algorithm line, or footnote. Its `start`, `length`, and `detached` ranges refer to the owning text. Papers with missing glyph mappings, scanned tables, or complex layouts that span pages may need manual review.
-
-## Markdown preview
-
-Use Markdown to inspect the parsing result. The exporter writes visual assets to a sibling directory such as `paper-assets/`. It uses SVG for figures where possible and falls back to PNG for unsupported drawing operations.
-
-~~~sh
-.build/release/ioom-pdf paper.pdf -o paper.md
-.build/release/ioom-pdf paper.pdf --format markdown --layout-pdf layout.pdf
-~~~
-
-Use `--figure-format pdf` for scalable PDF crops or `--figure-format png` for PNG previews. Use `--dpi 300` to change the raster crop resolution from the default of 216 DPI. The optional layout PDF shows columns, block types, and reading order over the original pages.
-
-### Optional LaTeX recognition
-
-Install the local formula recognizer to add inline and display LaTeX to JSON and Markdown. Setup requires Python 3.11 or later and downloads model weights. Formula recognition runs locally. Swift callers can pass a `FormulaOCR` instance to `parseArticle(formulaOCR:)`.
-
-~~~sh
-python3 tools/install_formula_ocr.py
-.build/release/ioom-pdf paper.pdf --latex -o paper.json
-.build/release/ioom-pdf paper.pdf --latex -o paper-latex.md
-~~~
-
-The exporter preserves detected equation numbers and keeps a source crop when a display equation cannot be reconstructed. Rendering the resulting formulas requires a Markdown viewer with math support. The image recognition model comes from [RapidLaTeXOCR](https://github.com/RapidAI/RapidLaTeXOCR).
+Optional fields appear when the engine has evidence for them. Page and block indices are zero-based. Bounds use PDF points from the top-left corner of the upright visible page. A rectangle is encoded as `[[x, y], [width, height]]`.
 
 ## Tests and license
 
-Run `swift test` to verify article structure, reading order, source regions, and export behavior. The source code is released under the [MIT License](LICENSE).
+Run `swift test` to check layout, reading order, source regions, and export behavior. The engine is available under the [MIT License](LICENSE). The optional equation image model comes from [RapidLaTeXOCR](https://github.com/RapidAI/RapidLaTeXOCR).

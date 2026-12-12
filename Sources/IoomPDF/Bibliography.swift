@@ -69,13 +69,17 @@ enum Bibliography {
         let region: PaperRegion
     }
 
-    static func parse(_ sections: [PaperSection], articleIndices: [Int])
+    static func parse(_ sections: [PaperSection], articleIndices: [Int], pageSizes: [CGSize] = [],
+                      articleTitle: String? = nil)
         -> (entries: [PaperBibliographicEntry], citations: [PaperCitation]) {
+        guard sections.contains(where: { $0.kind == .references }) else { return ([], []) }
         var entries: [PaperBibliographicEntry] = []
         var entryIndices: [String: [Int]] = [:]
+        let exclusions = ReferenceExclusions(sections: sections, articleIndices: articleIndices,
+                                             pageSizes: pageSizes, articleTitle: articleTitle)
         for (sectionIndex, section) in sections.enumerated() where section.kind == .references {
             let articleIndex = articleIndices[sectionIndex]
-            let sectionRows = rows(in: section, sectionIndex: sectionIndex)
+            let sectionRows = referenceRows(in: section, sectionIndex: sectionIndex, pageSizes: pageSizes, exclusions: exclusions)
             let reflow = WordReflow(sectionRows.map { $0.line.text })
             // A bare number starts a reference when the section itself shows a numbered list.
             let plainNumbers = Set(sectionRows.compactMap { plainEntryLabel(in: $0.line.text).flatMap(Int.init) })
@@ -84,8 +88,12 @@ enum Bibliography {
             let bracketNumbers = Set(sectionRows.compactMap { bracketEntryLabel(in: $0.line.text) })
             let explicitlyBracketed = ["1", "2", "3"].allSatisfy(bracketNumbers.contains)
             let ordinaryNumbers = Set(sectionRows.compactMap { entryLabel(in: $0.line.text) })
-            let explicitlyNumbered = explicitlyBracketed || allowsPlainLabels
+            let sequential = NumberedReferenceRows.labels(in: sectionRows.map(\.line))
+            let headers = sequential.isEmpty ? [] : NumberedReferenceRows.runningHeaders(
+                in: sectionRows.map(\.line), pages: sectionRows.map(\.region.pageIndex))
+            let explicitlyNumbered = explicitlyBracketed || allowsPlainLabels || !sequential.isEmpty
                 || ["1", "2", "3"].allSatisfy(ordinaryNumbers.contains)
+            let hangingLayout = AuthorYearReferenceLayout(explicitlyNumbered ? [] : sectionRows.map(\.line))
             var pending: [Row] = []
             var currentLabel: String?
             var lastNumber: Int?
@@ -93,7 +101,7 @@ enum Bibliography {
                 guard let first = pending.first else { return }
                 let text = reflow.join(pending.map(\.line))
                 let doi = InformationText.normalizedDOI(text)
-                let detail = details(of: text, allowPlainLabel: allowsPlainLabels)
+                let detail = details(of: text, allowPlainLabel: currentLabel != nil && (allowsPlainLabels || !sequential.isEmpty))
                 let fingerprint = doi ?? InformationText.identity(text)
                 let key = "\(articleIndex)/\(doi == nil ? "text" : "doi")/\(fingerprint)"
                 let occurrence = PaperBibliographicOccurrence(
@@ -116,11 +124,13 @@ enum Bibliography {
                 }
                 pending.removeAll(keepingCapacity: true)
             }
-            for (index, row) in sectionRows.enumerated() {
+            for (index, row) in sectionRows.enumerated() where !headers.contains(index) {
                 let text = row.line.text
                 let number: String?
                 if explicitlyBracketed {
                     number = bracketEntryLabel(in: text)
+                } else if let confirmed = sequential[index] {
+                    number = confirmed
                 } else if allowsPlainLabels {
                     number = plainEntryLabel(in: text)
                 } else if let label = entryLabel(in: text) {
@@ -134,6 +144,8 @@ enum Bibliography {
                 } else {
                     number = nil
                 }
+                if number == nil, !sequential.isEmpty, let first = pending.first,
+                   NumberedReferenceRows.startsAfterword(row.line, lastEntry: first.line, previous: pending.last?.line) { break }
                 if number == nil, lastNumber != nil, !InformationText.matches(authorBiography, in: text).isEmpty,
                    !sectionRows.dropFirst(index + 1).contains(where: { entryLabel(in: $0.line.text) != nil }) {
                     break
@@ -146,12 +158,10 @@ enum Bibliography {
                     // The translated front matter printed after the bibliography is a separate region.
                     break
                 }
-                let previous = pending.last
-                let newBlock = previous?.blockIndex != row.blockIndex
-                let nearLeftEdge = pending.first.map { $0.line.bounds.minX + 4 >= row.line.bounds.minX } ?? true
-                let opensHangingIndent = previous.map { row.line.bounds.minX + 4 < $0.line.bounds.minX } ?? false
-                let startsNamed = !explicitlyNumbered
-                    && isNamedEntry(text, atBlockStart: newBlock && (nearLeftEdge || opensHangingIndent))
+                let startsNamed = !explicitlyNumbered && startsNamedEntry(
+                    row, first: pending.first, previous: pending.last,
+                    next: index + 1 < sectionRows.count ? sectionRows[index + 1] : nil, layout: hangingLayout
+                )
                 if number != nil || startsNamed {
                     flush()
                     currentLabel = number
@@ -166,9 +176,10 @@ enum Bibliography {
         return (entries, citations(in: sections, articleIndices: articleIndices, entries: entries))
     }
 
-    private static func rows(in section: PaperSection, sectionIndex: Int) -> [Row] {
+    private static func rows(in section: PaperSection, sectionIndex: Int, exclusions: ReferenceExclusions) -> [Row] {
         (section.blocks ?? []).enumerated().flatMap { blockIndex, item -> [Row] in
-            guard item.block.kind == .paragraph, let value = item.block.text,
+            guard !exclusions.contains(section: sectionIndex, block: blockIndex),
+                  item.block.kind == .paragraph, let value = item.block.text,
                   let single = TextLine(text: value, bounds: item.region.bounds,
                                         endsInSoftHyphen: item.block.endsInSoftHyphen) else { return [] }
             return (item.block.sourceLines ?? [single]).map { line in
@@ -178,9 +189,42 @@ enum Bibliography {
         }
     }
 
+    private static func referenceRows(in section: PaperSection, sectionIndex: Int, pageSizes: [CGSize],
+                                      exclusions: ReferenceExclusions) -> [Row] {
+        let all = rows(in: section, sectionIndex: sectionIndex, exclusions: exclusions)
+        guard !pageSizes.isEmpty else { return all }
+        // A repeated citation in the page furniture can look exactly like a reference.
+        // Allow a variable final folio, and require matching text and position across pages.
+        var positions: [String: [Int]] = [:]
+        var repeated = Set<Int>()
+        for (i, row) in all.enumerated() {
+            let page = row.region.pageIndex
+            guard pageSizes.indices.contains(page) else { continue }
+            let y = row.line.bounds.midY / pageSizes[page].height
+            guard y < 0.075 || y > 0.9 else { continue }
+            let text = row.line.text
+            guard let token = text.split(separator: " ").last, token.count <= 5,
+                  token.allSatisfy(\.isNumber), let folio = Int(token) else { continue }
+            // The printed folio advances with the physical page. Duplicate pages
+            // or two real references ending in the same year do not meet this test.
+            let key = "\(folio - page)/\(text.dropLast(token.count))"
+            if let j = positions[key]?.first(where: {
+                let other = all[$0].region
+                return other.pageIndex != page && abs(row.line.bounds.minX - other.bounds.minX) < 5
+                    && abs(y - other.bounds.midY / pageSizes[other.pageIndex].height) < 0.005
+            }) {
+                repeated.insert(j)
+                repeated.insert(i)
+            } else {
+                positions[key, default: []].append(i)
+            }
+        }
+        return all.enumerated().compactMap { repeated.contains($0.offset) ? nil : $0.element }
+    }
+
     static func isNumberedEntry(_ text: String) -> Bool {
         entryLabel(in: text) != nil && details(of: text).author != nil
-            || plainEntryLabel(in: text) != nil
+            || plainEntryLabel(in: text) != nil || NumberedReferenceRows.hasAuthorList(text)
     }
 
     private static func entryLabel(in raw: String) -> String? {
@@ -210,6 +254,27 @@ enum Bibliography {
         return InformationText.capture(match, 1, in: text)
     }
 
+    private static func startsNamedEntry(_ row: Row, first: Row?, previous: Row?,
+                                         next: Row?, layout: AuthorYearReferenceLayout) -> Bool {
+        let continuation = next?.region.pageIndex == row.region.pageIndex ? next?.line : nil
+        if let decision = layout.startsEntry(row.line, followedBy: continuation) { return decision }
+        let newBlock = previous?.blockIndex != row.blockIndex
+        let x = row.line.bounds.minX
+        let separated = previous.map { $0.region.pageIndex == row.region.pageIndex
+            && row.line.bounds.minY - $0.line.bounds.maxY > 0.35 * row.line.bounds.height } ?? false
+        let atStart = (newBlock || separated) && ((first.map { $0.line.bounds.minX + 4 >= x } ?? true)
+            || (previous.map { x + 4 < $0.line.bounds.minX } ?? false))
+        // In a flush-left list, a corporate author list can wrap onto a second
+        // name-and-year line without starting another citation.
+        if !newBlock && !separated, let opening = first?.line.text, let previous = previous?.line.text,
+           AuthorYearReferenceLayout.isCollective(opening),
+           previous.hasSuffix(",") || previous.range(of: #"\b\p{Lu}\.$"#, options: .regularExpression) != nil {
+            return false
+        }
+        let text = row.line.text
+        return isNamedEntry(text, atBlockStart: atStart) || (atStart && AuthorYearReferenceLayout.isCollective(text))
+    }
+
     private static func isNamedEntry(_ text: String, atBlockStart: Bool) -> Bool {
         if let match = InformationText.matches(nameYear, in: text).first,
            let author = InformationText.capture(match, 1, in: text),
@@ -220,7 +285,7 @@ enum Bibliography {
     private static func details(of raw: String, allowPlainLabel: Bool = false)
         -> (author: String?, title: String?, year: String?) {
         let text = raw.precomposedStringWithCompatibilityMapping
-        let leading = allowPlainLabel && plainEntryLabel(in: text) != nil ? plainLabel : label
+        let leading = allowPlainLabel && !InformationText.matches(plainLabel, in: text).isEmpty ? plainLabel : label
         let body = leading.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
                                                      withTemplate: "")
         let quoted = InformationText.captures(quotedTitle, in: body, group: 1).first

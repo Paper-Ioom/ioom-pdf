@@ -9,7 +9,7 @@ enum PublicationInformation {
     private static let rules: [(Kind, NSRegularExpression)] = [
         (.journal, InformationText.pattern(#"^(?:Journal|期刊|刊名)\s*[:：]\s*(.+)$"#)),
         (.conference, InformationText.pattern(#"^(?:Conference|会议|会议名称)\s*[:：]\s*(.+)$"#)),
-        (.conference, InformationText.pattern(#"^(Proceedings of [^.]+?)(?=,\s*(?:pp?\.|pages\b|\d{4}\b)|\.|$)"#)),
+        (.conference, InformationText.pattern(#"^(Proceedings of [^.]+?)(?=(?<=\)),|,\s*(?:pp?\.|pages\b|\d{4}\b)|\.|$)"#)),
         (.publisher, InformationText.pattern(#"^(?:Publisher|出版者|出版社)\s*[:：]\s*(.+)$"#)),
         (.issn, InformationText.pattern(#"(?<!\p{L})(?:[ep]-?)?ISSN(?:\s*[-L])?\s*[:：]?\s*(\d{4}-\d{3}[\dX])\b"#)),
         (.isbn, InformationText.pattern(#"\bISBN(?:-1[03])?\s*[:：]?\s*((?:\d[\d-]{7,18})[\dX])\b"#)),
@@ -47,6 +47,35 @@ enum PublicationInformation {
     private static let conferenceImprint = InformationText.pattern(
         #"^(\d{1,3}\s*(?:st|nd|rd|th)\s+(?:Annual\s+|International\s+)*(?:Conference|Symposium|Workshop|Meeting)\s+(?:on|of|for)\s+[^()]{5,130})\s*\([^()]{0,40}?\b((?:19|20)\d{2})\)\s*[,.;]?"#
     )
+    private static let namedConference = InformationText.pattern(
+        #"\b((?:The\s+)?\d{1,3}\s*(?:st|nd|rd|th)\s+(?:(?-i:[A-Z]{2,12})\s+)?(?:Annual\s+|International\s+)*(?:Conference|Symposium|Workshop|Meeting)\s+(?:on|of|for)\s+[^(),.;]{4,150}\s*\([^()]{1,35}?\b((?:19|20)\d{2})\))"#
+    )
+    private static let volumeYearPages = InformationText.pattern(
+        #"^([\p{L}\p{M}][\p{L}\p{M} &’'-]{3,100})\s+(\d{1,4})\s*\(((?:18|19|20)\d{2})\)\s*(\d+\s*[-–—−]\s*\d+)\b"#
+    )
+    private static let commaSeparatedImprint = InformationText.pattern(
+        #"^([\p{L}\p{M}][\p{L}\p{M}. &’'()\-]{2,100}),\s*(?:Vol\.?\s*)?(\d{1,4}),\s*(?:No\.?\s*(\d{1,4}),\s*)?(\d+\s*[-–—−]\s*\d+),\s*((?:18|19|20)\d{2})\.?$"#
+    )
+    private static let journalName = InformationText.pattern(
+        #"^(?:[\p{L}\p{M}’'-]+\s+){0,2}(?:Journal of|Transactions on|Bulletin of)\s+[\p{L}\p{M} &’'-]{3,100}$"#
+    )
+    private static let volumeAndIssue = InformationText.pattern(#"\bVol(?:\.|ume)\s*\d+\s*,\s*(?:No\.|Issue)\s*\d+\b"#)
+    private static let bilingualVolumeIssue = InformationText.pattern(
+        #"^第\s*(\d+)\s*卷\s*第\s*(\d+)\s*期\s*([\p{Han}\s]{2,35})\s+Vol\.?\s*\1,\s*No\.?\s*\2\s*$"#
+    )
+    private static let translatedMasthead = InformationText.pattern(
+        #"^[\p{Han}\s]{2,35}\s+((?:[\p{L}\p{M}’'-]+\s+){0,2}Journal of [\p{L}\p{M} &’'-]{3,95})$"#
+    )
+    private static let onlineCover = InformationText.pattern(
+        #"^(?:在线阅读\s*(?:View online)?|View online)\s*[:：]\s*https?://(?:dx\.)?doi\.org/10\."#
+    )
+    private static let recommendedArticles = InformationText.pattern(
+        #"^(?:您可能感兴趣的其他文章|相关文章|推荐文章|Articles you may be interested in|Related articles)"#
+    )
+    private static let coverTitleLine = InformationText.pattern(
+        #"^([\p{Han}][\p{Han}\s]{7,90}?)(?:\s*\d{1,2}\)|[”’])?\s*$"#
+    )
+    private static let unfinishedProceedings = InformationText.pattern(#"^Proceedings of .+\s+(?:of|for|on|the|and|in)$"#)
     private static let chineseImprint = InformationText.pattern(
         #"^([\p{Han}\s]{2,35}(?:\s*:\s*[\p{Han}\s]{2,25})?)\s*((?:19|20)\d{2})\s*年\s*第?\s*(\d{1,4})\s*卷\s*第?\s*(\d{1,4})\s*期\s*:\s*(\d+\s*[-–—−]\s*\d+|[a-z]?\d+)\s*$"#
     )
@@ -63,7 +92,7 @@ enum PublicationInformation {
         #"(?:^|[.)]\s+)([\p{L}\p{M}][\p{L}\p{M} &’'-]{2,70})\s+((?:18|19|20)\d{2})\s*;\s*(\d{1,4})(?:\s*\((\d{1,4})\))?\s*:\s*([a-z]?\d+(?:\s*[-–—−]\s*\d+)?)\.?(?=\s+(?:DOI\s*:|https?://(?:dx\.)?doi\.org/))"#
     )
     private static let footerArticleNumber = InformationText.pattern(
-        #"(?:^|[.)]\s+)((?:Journal|Transactions|Proceedings|Bulletin) of [\p{L}\p{M} &’'-]{3,70}),\s*(\d{1,4})\s*\((\d{1,4})\),\s*([a-z]?\d+)\.?(?=\s+(?:DOI\s*:|https?://(?:dx\.)?doi\.org/))"#
+        #"(?:^|[.)]\s+)((?:Journal|Transactions|Proceedings|Bulletin) of [\p{L}\p{M} &’'-]{3,70}),\s*(\d{1,4})\s*\((\d{1,4})\),\s*([a-z]?\d+)[.,]?(?=\s+(?:DOI\s*:|https?://(?:dx\.)?doi\.org/))"#
     )
     private static let citationYear = InformationText.pattern(#"\(((?:18|19|20)\d{2})\)\."#)
 
@@ -77,6 +106,7 @@ enum PublicationInformation {
         var result: [PaperPublicationFact] = []
         var indices: [String: Int] = [:]
         var dois: [String: DOIClaim] = [:]
+        var conflictingCoverDOIs = false
         func addDOI(_ text: String, evidence: PaperEvidence, as kind: DOISource) {
             for value in InformationText.normalizedDOIs(text) {
                 dois[value, default: DOIClaim()].sources.insert(kind)
@@ -111,8 +141,27 @@ enum PublicationInformation {
                 add(value.first?.isLetter == true ? .articleNumber : .pages, value, evidence)
             }
         }
+        func readConference(_ source: PaperText) {
+            let text = source.text.precomposedStringWithCompatibilityMapping
+            if !InformationText.matches(conferenceImprint, in: text).isEmpty {
+                readImprint(source, pattern: conferenceImprint, fields: [(1, .conference), (2, .year)])
+            } else if let match = InformationText.matches(namedConference, in: text).first,
+                      match.range.location == 0 || text.hasPrefix("©") {
+                readImprint(source, pattern: namedConference, fields: [(1, .conference), (2, .year)])
+            }
+        }
+        func readMasthead(_ source: PaperText) {
+            readImprint(source, pattern: volumeYearPages, fields: [(1, .journal), (2, .volume), (3, .year), (4, .pages)])
+            readImprint(source, pattern: commaSeparatedImprint,
+                        fields: [(1, .journal), (2, .volume), (3, .issue), (4, .pages), (5, .year)])
+            let text = source.text.precomposedStringWithCompatibilityMapping
+            if let name = InformationText.captures(bilingualVolumeIssue, in: text, group: 3).first {
+                add(.journal, name.filter { !$0.isWhitespace }, PaperEvidence(source))
+                readImprint(source, pattern: bilingualVolumeIssue, fields: [(1, .volume), (2, .issue)])
+            }
+        }
         func readFooter(_ source: PaperText) {
-            readImprint(source, pattern: conferenceImprint, fields: [(1, .conference), (2, .year)])
+            readConference(source)
             let text = source.text.precomposedStringWithCompatibilityMapping
             guard !InformationText.normalizedDOIs(text).isEmpty else { return }
             readImprint(source, pattern: footerCitation,
@@ -174,13 +223,75 @@ enum PublicationInformation {
         }
         if let height = firstPageSize?.height {
             let headerLimit = min(height * 0.13, front?.title?.regions.first?.bounds.minY ?? height * 0.08)
-            for (index, section) in sections.enumerated() where articleIndices[index] == 0 && section.kind != .references {
+            let articleSections = sections.enumerated().filter { articleIndices[$0.offset] == 0 }.map(\.element)
+            let frontBlocks = articleSections.filter { $0.kind != .references }.flatMap { section in
+                (section.blocks ?? []).filter { $0.region.pageIndex == 0 && $0.block.kind == .paragraph }
+            }
+            let hasCover = frontBlocks.contains { block in
+                !InformationText.matches(onlineCover, in: block.block.text ?? "").isEmpty
+            }
+            let recommendationsY = hasCover ? frontBlocks.filter {
+                !InformationText.matches(recommendedArticles, in: $0.block.text ?? "").isEmpty
+            }.map { $0.region.bounds.minY }.min() : nil
+            if let recommendationsY {
+                let own = frontBlocks.filter { $0.region.bounds.midY < recommendationsY }
+                let ids = Set(own.flatMap { InformationText.normalizedDOIs($0.block.text ?? "") })
+                conflictingCoverDOIs = ids.count > 1
+                let nextPage: [PaperArticleBlock] = articleSections.flatMap { section -> [PaperArticleBlock] in
+                    guard section.kind != .references else { return [] }
+                    return (section.blocks ?? []).filter { $0.region.pageIndex == 1 && $0.region.bounds.midY < height * 0.30 }
+                }
+                if ids.count == 1, let cover = coverDOI(in: own, nextPage: nextPage) {
+                    addDOI(cover.text, evidence: PaperEvidence(cover), as: .citation)
+                }
+            }
+            let firstVolume = frontBlocks.first { block in
+                block.region.bounds.minY < height * 0.20
+                    && !InformationText.matches(volumeAndIssue, in: block.block.text ?? "").isEmpty
+            }
+            if let subject = metadata?.subject?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !InformationText.matches(journalName, in: subject).isEmpty, let firstVolume {
+                add(.journal, subject, PaperEvidence(source: .pdfInfo, text: subject))
+                add(.journal, subject, PaperEvidence(PaperText(text: firstVolume.block.text ?? "", regions: firstVolume.regions)))
+            }
+            for section in articleSections {
                 let firstPage = (section.blocks ?? []).filter { $0.region.pageIndex == 0 && $0.block.kind == .paragraph }
+                if section.kind == .references {
+                    // In a short paper the page footer may fall in the references section.
+                    // Require this article's title or DOI in the footer before reading its citation.
+                    for block in firstPage where block.region.bounds.minY > height * 0.88 {
+                        guard let text = block.block.text else { continue }
+                        let title = InformationText.identity(front?.title?.text ?? "")
+                        let matchesTitle = title.count >= 12 && InformationText.identity(text).contains(title)
+                        let doi = front?.doi.flatMap { InformationText.normalizedDOI($0.text) }
+                        if matchesTitle || doi.map({ InformationText.normalizedDOIs(text).contains($0) }) == true {
+                            readFooter(PaperText(text: text, regions: block.regions))
+                        }
+                    }
+                    continue
+                }
+                if hasCover {
+                    for block in section.blocks ?? [] where block.region.pageIndex == 1 && block.region.bounds.midY < height * 0.13 {
+                        guard let text = block.block.text else { continue }
+                        readMasthead(PaperText(text: text, regions: block.regions))
+                    }
+                }
                 var previousWasCitation = false
-                for block in firstPage {
+                for (offset, block) in firstPage.enumerated() {
                     guard let text = block.block.text else { continue }
                     let value = PaperText(text: text, regions: block.regions)
+                    // Recommendations on a publisher cover describe other articles.
+                    if let recommendationsY, block.region.bounds.midY >= recommendationsY { continue }
+                    if hasCover && block.region.bounds.minY < height * 0.10 {
+                        readImprint(value, pattern: translatedMasthead, fields: [(1, .journal)])
+                    }
                     if block.region.bounds.midY < headerLimit {
+                        readMasthead(value)
+                        if let other = firstVolume, abs(other.region.bounds.midY - block.region.bounds.midY) < 5,
+                           !InformationText.matches(journalName, in: text).isEmpty {
+                            add(.journal, text, PaperEvidence(PaperText(text: text + " " + (other.block.text ?? ""),
+                                                                    regions: value.regions + other.regions)))
+                        }
                         readImprint(value, pattern: chineseImprint,
                                     fields: [(1, .journal), (2, .year), (3, .volume), (4, .issue)], locator: 5)
                         readImprint(value, pattern: bilingualImprint,
@@ -198,10 +309,17 @@ enum PublicationInformation {
                     if isCitation || (previousWasCitation && !InformationText.matches(citationContinuation, in: text).isEmpty) {
                         read(value, isCitation: true)
                     } else if block.region.bounds.midY < headerLimit && text.count < 210
+                        && InformationText.matches(onlineCover, in: text).isEmpty
                         && !InformationText.matches(doiCue, in: text).isEmpty {
                         addDOI(text, evidence: PaperEvidence(value), as: .header)
                     } else if section.kind == nil && !InformationText.matches(firstPageCue, in: text).isEmpty {
-                        read(value)
+                        if block.region.bounds.midY < headerLimit,
+                           !InformationText.matches(unfinishedProceedings, in: text).isEmpty {
+                            if let next = firstPage.dropFirst(offset + 1).first,
+                               let continuation = joinedHeader(block, next, below: headerLimit) { read(continuation) }
+                        } else {
+                            read(value)
+                        }
                     }
                     previousWasCitation = isCitation
                 }
@@ -229,9 +347,11 @@ enum PublicationInformation {
                 }
             }
         }
-        for margin in margins where margin.kind == .header && margin.region.pageIndex == 0
-            && !InformationText.matches(firstPageCue, in: margin.text).isEmpty {
-            read(PaperText(text: margin.text, regions: [margin.region]))
+        for margin in margins where margin.kind == .header && margin.region.pageIndex == 0 {
+            let value = PaperText(text: margin.text, regions: [margin.region])
+            readMasthead(value)
+            readConference(value)
+            if !InformationText.matches(firstPageCue, in: margin.text).isEmpty { read(value) }
         }
         for margin in margins where margin.kind == .footer && margin.region.pageIndex == 0 {
             readFooter(PaperText(text: margin.text, regions: [margin.region]))
@@ -252,13 +372,42 @@ enum PublicationInformation {
             }
         }
 
-        if let highest = dois.values.map(\.priority).max() {
+        if !conflictingCoverDOIs, let highest = dois.values.map(\.priority).max() {
             let selected = dois.filter { $0.value.priority == highest }
             if selected.count == 1, let (doi, claim) = selected.first {
                 for evidence in claim.evidence { add(.doi, doi, evidence) }
             }
         }
         return result
+    }
+
+    private static func coverDOI(in blocks: [PaperArticleBlock], nextPage: [PaperArticleBlock]) -> PaperText? {
+        let links = blocks.filter { !InformationText.matches(onlineCover, in: $0.block.text ?? "").isEmpty }
+        guard links.count == 1, let link = links.first, let text = link.block.text,
+              let url = InformationText.captures(InformationText.url, in: text).first, text.hasSuffix(url),
+              let components = URLComponents(string: url), components.query == nil, components.fragment == nil,
+              let doi = InformationText.normalizedDOI(url), components.path.lowercased() == "/" + doi,
+              let byline = blocks.filter({ $0.region.bounds.maxY <= link.region.bounds.minY })
+                .max(by: { $0.region.bounds.maxY < $1.region.bounds.maxY }), let bylineText = byline.block.text
+        else { return nil }
+        // The cover merges the title with its byline. The article repeats that title on the next page.
+        let compact = bylineText.filter { !$0.isWhitespace }
+        guard let title = nextPage.first(where: { block in
+            guard let text = block.block.text,
+                  let name = InformationText.captures(coverTitleLine, in: text, group: 1).first else { return false }
+            return compact.hasPrefix(name.filter { !$0.isWhitespace })
+        }) else { return nil }
+        return PaperText(text: text, regions: link.regions + byline.regions + title.regions)
+    }
+
+    private static func joinedHeader(_ first: PaperArticleBlock, _ second: PaperArticleBlock,
+                                     below limit: CGFloat) -> PaperText? {
+        let bounds = first.region.bounds
+        let next = second.region.bounds
+        let gap = next.minY - bounds.maxY
+        guard let start = first.block.text, let end = second.block.text, next.midY < limit,
+              next.minX < bounds.maxX, next.maxX > bounds.minX, gap >= -2, gap <= bounds.height * 1.5 else { return nil }
+        return PaperText(text: start + " " + end, regions: first.regions + second.regions)
     }
 
     private enum DOISource: Int {

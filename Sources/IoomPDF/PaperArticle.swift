@@ -187,8 +187,12 @@ extension PaperSectionKind {
         case "结论", "結論": return .conclusion
         default: break
         }
-        if bare.range(of: #"^appendix\b"#, options: .regularExpression) != nil
-            || text.range(of: #"^[A-Z](?:\.\d+)*\.\s+\p{Lu}\p{L}{2,}\b[^,]*$"#, options: .regularExpression) != nil {
+        if bare.range(of: #"^appendix\b"#, options: .regularExpression) != nil { return .appendix }
+        if text.range(of: #"^[A-Z](?:\.\d+)*\.\s+\p{Lu}\p{L}{2,}\b[^,]*$"#, options: .regularExpression) != nil,
+           // A surname (or linked pair of surnames) followed by a title is a bibliography row.
+           // The initial at the start of the row can look like a lettered appendix marker.
+           text.range(of: #"^[A-Z]\.\s+\p{Lu}[\p{L}’'-]+(?:\s+and\s+(?:\p{Lu}\.\s*)+\p{Lu}[\p{L}’'-]+)?\.\s+\p{Lu}"#,
+                      options: .regularExpression) == nil {
             return .appendix
         }
         switch bare {
@@ -216,7 +220,7 @@ extension PaperSectionKind {
             return .registration
         case "ai use disclosure", "use of generative ai", "generative ai statement", "ai use statement", "人工智能使用声明":
             return .aiUse
-        case "references", "bibliography", "literature cited", "works cited", "参考文献", "引用文献": return .references
+        case "references", "bibliography", "bibliographie", "références", "références bibliographiques", "literature cited", "works cited", "参考文献", "引用文献": return .references
         case "supplement", "supplementary material", "supplementary materials", "supporting information", "extra information", "补充材料":
             return .supplementaryMaterial
         case "附录": return .appendix
@@ -293,7 +297,7 @@ private func assembleArticle(_ pages: [PaperPage], front: PaperFrontMatter?, sou
     let links = notes.links
     let information = PaperInformation(front: front, metadata: pdfMetadata, sections: sections, sidebar: sidebar,
                                        footnotes: notes.texts, margins: margins, funding: funding,
-                                       firstPageSize: pages.first?.size)
+                                       pageSizes: pages.map(\.size))
     var front = front
     front?.doi = information?.publication?.first(where: { $0.kind == .doi }).map { fact in
         let regions = fact.evidence.flatMap(\.regions)

@@ -78,12 +78,13 @@ public struct PaperInformation: Encodable {
 
     init?(front: PaperFrontMatter?, metadata: PaperPDFMetadata?, sections: [PaperSection],
           sidebar: [PaperText], footnotes: [PaperText], margins: [PaperMargin], funding: [PaperFunding],
-          firstPageSize: CGSize?) {
+          pageSizes: [CGSize]) {
         let articleIndices = Self.articleIndices(in: sections)
-        let bibliography = Bibliography.parse(sections, articleIndices: articleIndices)
+        let bibliography = Bibliography.parse(sections, articleIndices: articleIndices, pageSizes: pageSizes,
+                                              articleTitle: front?.title?.text)
         let publications = PublicationInformation.parse(front: front, metadata: metadata, sidebar: sidebar,
                                                         margins: margins, sections: sections, articleIndices: articleIndices,
-                                                        firstPageSize: firstPageSize)
+                                                        firstPageSize: pageSizes.first)
         let declarations = ResearchStatements.parse(sections: sections, articleIndices: articleIndices, front: front,
                                                      sidebar: sidebar, footnotes: footnotes, funding: funding,
                                                      bibliography: bibliography.entries)

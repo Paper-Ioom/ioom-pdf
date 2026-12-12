@@ -438,8 +438,10 @@ struct PageLayout {
 
     private func footnotes(in lines: [TextLine]) -> [PaperBlock] {
         var result: [PaperBlock] = []
+        let referenceRows = NumberedReferenceRows.numberedBottomRows(lines, layout: self)
         for (index, anchor) in lines.enumerated() {
             guard anchor.bounds.minY >= size.height * 0.79, anchor.bounds.height <= bodyHeight * 1.02,
+                  !referenceRows.contains(index),
                   let lead = FootnoteMark.leading(anchor.text), let marker = lead.marker,
                   !result.contains(where: { $0.bounds.contains(CGPoint(x: anchor.bounds.midX, y: anchor.bounds.midY)) })
             else { continue }

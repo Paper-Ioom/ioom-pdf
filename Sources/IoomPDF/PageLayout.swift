@@ -369,6 +369,37 @@ struct PageLayout {
         return bands.contains { $0.gutter != nil } ? bands : [defaultBand]
     }
 
+    /// A damaged PDFKit selection can span both columns and almost the entire page.
+    /// A vector redraw can recover its native line box without changing the text.
+    static func recoverSpanningFragment(in lines: [TextLine], size: CGSize,
+                                        redrawnLines: () -> [TextLine]) -> [TextLine] {
+        let middle = size.width / 2
+        let damaged = lines.indices.filter {
+            let line = lines[$0]
+            return line.bounds.height > size.height * 0.5 && line.bounds.minX < middle - 8
+                && line.bounds.maxX > middle + 8 && line.text.count <= 24
+        }
+        guard !damaged.isEmpty,
+              let gutter = findGutter(lines.filter { $0.text.count >= 20 && $0.bounds.height < size.height * 0.06 },
+                                      width: size.width) else { return lines }
+        let redrawn = redrawnLines()
+        let page = CGRect(origin: .zero, size: size)
+        var result = lines
+        for index in damaged {
+            let original = lines[index]
+            guard original.bounds.minX < gutter - 8, original.bounds.maxX > gutter + 8,
+                  !lines.indices.contains(where: { $0 != index && lines[$0].text == original.text }) else { continue }
+            let matches = redrawn.filter { $0.text == original.text }
+            guard matches.count == 1, let match = matches.first, page.contains(match.bounds),
+                  match.bounds.height < size.height * 0.06,
+                  match.bounds.maxX < gutter || match.bounds.minX > gutter,
+                  let relocated = TextLine(text: original.text, bounds: match.bounds,
+                                           endsInSoftHyphen: original.endsInSoftHyphen) else { continue }
+            result[index] = relocated
+        }
+        return result
+    }
+
     private func referenceColumnGap(in lines: [TextLine]) -> CGFloat? {
         guard lines.contains(where: { $0.text.count < 36 && PaperSectionKind.fromHeading($0.text) == .references })
         else { return nil }

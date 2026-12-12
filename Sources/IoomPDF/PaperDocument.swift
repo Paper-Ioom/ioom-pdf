@@ -202,6 +202,12 @@ public final class PaperDocument {
             }
             let geometry = try PageGeometry(page: page, index: index)
             var lines = nativeLines(page, geometry: geometry)
+            lines = PageLayout.recoverSpanningFragment(in: lines, size: geometry.size) {
+                guard let data = try? pdfRegion(page: index, bounds: geometry.bounds),
+                      let redrawn = PDFDocument(data: data), let native = redrawn.page(at: 0),
+                      let upright = try? PageGeometry(page: native, index: 0) else { return [] }
+                return nativeLines(native, geometry: upright)
+            }
             var scan: ScanOCR.Page?
             var usedOCR = false
             var ocrError: String?

@@ -243,7 +243,8 @@ public final class PaperDocument {
                 ? PublicationSidebar.extract(from: lines, size: geometry.size, characters: readCharacters) : nil
             if let sidebar { lines = sidebar.body }
             let initial = recognizeFront ? PageLayout(lines: lines, size: geometry.size) : nil
-            let front = initial?.recognizeFrontMatter(metadataTitle: frontMetadata.title, metadataAuthor: frontMetadata.author)
+            let front = initial?.recognizeFrontMatter(metadataTitle: frontMetadata.title, metadataAuthor: frontMetadata.author,
+                                                      scanned: usedOCR)
             if let front {
                 lines.removeAll { line in
                     let center = CGPoint(x: line.bounds.midX, y: line.bounds.midY)

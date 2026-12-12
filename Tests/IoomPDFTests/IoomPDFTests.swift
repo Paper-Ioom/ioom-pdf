@@ -991,6 +991,56 @@ final class IoomPDFTests: XCTestCase {
         }
     }
 
+    func testScannedBylineRecoversAuthorBadgeAndCorroboratedAffiliationNumbers() throws {
+        let rows: [(String, CGRect)] = [
+            ("Research on Document Reading Order", CGRect(x: 100, y: 85, width: 410, height: 22)),
+            ("Anne Example®12*, Robin Smith3, Jean Martin45", CGRect(x: 104, y: 125, width: 290, height: 11)),
+            ("1 North University, City, 2 Department of Mathematics, City,", CGRect(x: 104, y: 143, width: 380, height: 9)),
+            ("3 School of Science,", CGRect(x: 104, y: 154, width: 140, height: 9)),
+            ("City, 4 Example Laboratory, City,", CGRect(x: 104, y: 164, width: 250, height: 7)),
+            ("5 Science Institute, City", CGRect(x: 104, y: 174, width: 210, height: 9)),
+            ("Abstract: This study evaluates alternate reading order models.", CGRect(x: 104, y: 220, width: 370, height: 10)),
+            ("The model uses visible page geometry to preserve reading order.", CGRect(x: 104, y: 240, width: 380, height: 10)),
+        ]
+        let lines = rows.compactMap { TextLine(text: $0.0, bounds: $0.1) }
+        let size = CGSize(width: 600, height: 800)
+        let front = try XCTUnwrap(PageLayout(lines: lines, size: size).recognizeFrontMatter(scanned: true)?.front)
+        XCTAssertEqual(front.authors?.map(\.name), ["Anne Example", "Robin Smith", "Jean Martin"])
+        XCTAssertEqual(front.authors?.compactMap(\.affiliationMarkers), [["1", "2"], ["3"], ["4", "5"]])
+        XCTAssertEqual(front.authors?.first?.noteMarkers, ["*"])
+        XCTAssertEqual(front.affiliations?.first { $0.marker == "3" }?.name.text, "School of Science, City")
+        XCTAssertTrue(front.byline?.text.contains("®12") == true)
+
+        let withoutAffiliations = lines.filter { !(140...180).contains($0.bounds.minY) }
+        let partial = PageLayout(lines: withoutAffiliations, size: size).recognizeFrontMatter(scanned: true)?.front
+        XCTAssertEqual(partial?.authors?.first?.affiliationMarkers, ["12"])
+    }
+
+    func testScannedFooterWithFractionalFolioCorroboratesArticleDOI() throws {
+        let size = CGSize(width: 600, height: 800)
+        func line(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat) throws -> TextLine {
+            try XCTUnwrap(TextLine(text: text, bounds: CGRect(x: x, y: y, width: width, height: 9)))
+        }
+        var margins: [PaperMargin] = []
+        for page in 0..<2 {
+            let footer = try line("Journal of Examples | https://doi.org/10.5555/paper.47", x: 35, y: 754, width: 340)
+            let folio = try line("\(page + 1)/8", x: 550, y: 754, width: 16)
+            let inBody = try line("1/2", x: 80, y: 455, width: 16)
+            var lines = [footer, folio, inBody]
+            let mapped = PageMargins.extract(from: &lines, repeated: [], pageIndex: page, size: size, scanned: true)
+            XCTAssertEqual(mapped.map(\.kind), [.footer, .pageNumber])
+            XCTAssertEqual(lines.map(\.text), ["1/2"])
+            margins += mapped
+        }
+        let region = PaperRegion(pageIndex: 0, bounds: CGRect(x: 35, y: 29, width: 400, height: 9))
+        margins += [PaperMargin(kind: .header, text: "DOI: 10.5555/paper.47.001", region: region)]
+        let facts = PublicationInformation.parse(front: nil, metadata: nil, sidebar: [], margins: margins,
+                                                 sections: [], articleIndices: [], firstPageSize: size)
+        let dois = facts.filter { $0.kind == .doi }
+        XCTAssertEqual(dois.map(\.value), ["10.5555/paper.47"])
+        XCTAssertEqual(dois.first?.evidence.flatMap(\.regions).map(\.pageIndex), [0, 1])
+    }
+
     func testPublicationImprintsUsePagePositionAndCitationStructure() {
         func block(_ text: String, y: CGFloat) -> PaperArticleBlock {
             let bounds = CGRect(x: 60, y: y, width: 460, height: 10)

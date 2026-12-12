@@ -38,6 +38,9 @@ private let organization = try! NSRegularExpression(
     pattern: #"\b(?:University|Universit[eéä]|School|Department|Institute|Laborator(?:y|ies)|College|Academy|Centre|Center|Research|Inc\.?|Ltd\.?|Corporation)\b|^UC\s+\p{Lu}|^Google\s+Brain\b|大学|学院|研究院|研究所|实验室|研究中心|公司"#,
     options: .caseInsensitive
 )
+// Vision can read a small author ID badge as a registered trademark symbol.
+private let scannedAuthorBadge = InformationText.pattern(#"(?<=\p{L})\s*®(?=\s*[1-9]\d?(?:\s*[,，*∗†‡§]|$))"#)
+private let listedAffiliation = InformationText.pattern(#"(?:^|,\s*)([1-9]\d?)\s+(?=\p{Lu})"#)
 private let nameSeparators = InformationText.pattern(#"[,，](?!\s*\d)|[;；·&]|\band\b|(?<=[∗*†‡§Φι])\s+(?=\p{Lu})"#)
 private let authorSuffix = try! NSRegularExpression(
     pattern: #"(?:(\d{1,2}(?:\s*[,，]\s*\d{1,2})*)\s*)?([∗*†‡§Φι](?:\s*[∗*†‡§Φι])*)?$"#
@@ -56,7 +59,8 @@ struct FrontMatterExtraction {
 }
 
 extension PageLayout {
-    func recognizeFrontMatter(metadataTitle: String? = nil, metadataAuthor: String? = nil) -> FrontMatterExtraction? {
+    func recognizeFrontMatter(metadataTitle: String? = nil, metadataAuthor: String? = nil,
+                              scanned: Bool = false) -> FrontMatterExtraction? {
         let top = lines.indices.filter { lines[$0].bounds.minY < size.height * 0.49 }
         let abstractIndex = top.first { index in matches(abstractLabel, lines[index].text) }
         let titleLimit = abstractIndex.map { lines[$0].bounds.minY - 4 } ?? size.height * 0.38
@@ -109,7 +113,7 @@ extension PageLayout {
         if let last = titleRows.last {
             let titleEnd = lines[last].bounds.maxY
             let limit = abstractIndex.map { lines[$0].bounds.minY } ?? titleEnd + min(132, size.height * 0.20)
-            if byline.authors.isEmpty { byline = recognizeByline(below: titleEnd, above: limit) }
+            if byline.authors.isEmpty { byline = recognizeByline(below: titleEnd, above: limit, scanned: scanned) }
             for index in top where lines[index].bounds.minY > titleEnd + 2 && lines[index].bounds.maxY < limit {
                 let line = lines[index]
                 guard !byline.rows.contains(where: { $0.bounds.intersects(line.bounds) }) else { continue }
@@ -161,7 +165,8 @@ extension PageLayout {
                 lines[$0].bounds.minY > abstractEnd && matches(explicitDOI, lines[$0].text)
             }) {
                 let doiEnd = lines[candidate].bounds.maxY
-                byline = recognizeByline(below: doiEnd, above: min(doiEnd + bodyHeight * 7, size.height * 0.52))
+                byline = recognizeByline(below: doiEnd, above: min(doiEnd + bodyHeight * 7, size.height * 0.52),
+                                         scanned: scanned)
             }
         }
         if keywordRows.isEmpty, let abstractIndex {
@@ -189,7 +194,7 @@ extension PageLayout {
             publication = noteRows(startingAt: start, among: bottom, stopAtPublication: false)
         }
 
-        let rawAuthors = byline.authors
+        let rawAuthors = scanned ? scannedAffiliationMarkers(in: byline, rows: inlineAffiliations) : byline.authors
         let markers = Set(rawAuthors.flatMap { $0.affiliationMarkers ?? [] })
         var numberedAffiliationRows: [Int] = []
         if let start = inlineAffiliations.first, markers.count >= 2 {
@@ -198,12 +203,13 @@ extension PageLayout {
                match.range.location == 0,
                let number = Range(match.range(at: 1), in: anchor.text), markers.contains(String(anchor.text[number])) {
                 numberedAffiliationRows = [start]
+                let heightTolerance = scanned ? max(1.7, anchor.bounds.height * 0.35) : 1.7
                 for index in lines.indices.dropFirst(start + 1) {
                     let line = lines[index]
                     let previous = lines[numberedAffiliationRows.last!]
                     if line.bounds.minY - previous.bounds.maxY > max(6, anchor.bounds.height * 0.8) { break }
                     guard abs(line.bounds.minX - anchor.bounds.minX) < 9 else { continue }
-                    if index == abstractIndex || abs(line.bounds.height - anchor.bounds.height) > 1.7
+                    if index == abstractIndex || abs(line.bounds.height - anchor.bounds.height) > heightTolerance
                         || line.text.contains("@") { break }
                     numberedAffiliationRows.append(index)
                 }
@@ -356,13 +362,38 @@ extension PageLayout {
         return nil
     }
 
-    private func recognizeByline(below start: CGFloat, above end: CGFloat) -> Byline {
-        let fragments = recognizeByline(in: sourceLines, below: start, above: end)
-        let merged = recognizeByline(in: lines, below: start, above: end)
+    private func scannedAffiliationMarkers(in byline: Byline, rows: [Int]) -> [PaperAuthor] {
+        guard let first = rows.first, let authorBottom = byline.rows.map(\.bounds.maxY).max() else {
+            return byline.authors
+        }
+        let anchor = lines[first]
+        guard (0...bodyHeight * 3).contains(anchor.bounds.minY - authorBottom) else { return byline.authors }
+        let listed = rows.map { lines[$0] }.filter {
+            abs($0.bounds.minX - anchor.bounds.minX) < 10 && $0.bounds.minY < anchor.bounds.minY + bodyHeight * 9
+        }.flatMap { InformationText.captures(listedAffiliation, in: $0.text, group: 1) }
+        guard listed.count >= 2, listed == (1...listed.count).map(String.init) else { return byline.authors }
+        let known = Set(listed)
+        return byline.authors.map { author in
+            guard let markers = author.affiliationMarkers, markers.contains(where: { !known.contains($0) }) else {
+                return author
+            }
+            let recovered = markers.flatMap { marker -> [String] in
+                let digits = marker.map(String.init)
+                return marker.count == 2 && !known.contains(marker) && digits.allSatisfy(known.contains)
+                    && digits[0] < digits[1] ? digits : [marker]
+            }
+            return PaperAuthor(name: author.name, affiliationMarkers: recovered, noteMarkers: author.noteMarkers,
+                               isCorresponding: author.isCorresponding, email: author.email, orcid: author.orcid)
+        }
+    }
+
+    private func recognizeByline(below start: CGFloat, above end: CGFloat, scanned: Bool) -> Byline {
+        let fragments = recognizeByline(in: sourceLines, below: start, above: end, scanned: scanned)
+        let merged = recognizeByline(in: lines, below: start, above: end, scanned: scanned)
         return merged.authors.count > fragments.authors.count ? merged : fragments
     }
 
-    private func recognizeByline(in rows: [TextLine], below start: CGFloat, above end: CGFloat) -> Byline {
+    private func recognizeByline(in rows: [TextLine], below start: CGFloat, above end: CGFloat, scanned: Bool) -> Byline {
         let candidates = rows.filter {
             $0.bounds.minY > start + 1 && $0.bounds.midY < end && $0.bounds.height < bodyHeight * 1.85
         }.sorted { $0.bounds.midY < $1.bounds.midY }
@@ -395,7 +426,10 @@ extension PageLayout {
                     contributors.append(next)
                 }
             }
-            let authors = authorNames(text)
+            let parsed = scanned
+                ? scannedAuthorBadge.stringByReplacingMatches(in: text, range: fullRange(text), withTemplate: "")
+                : text
+            let authors = authorNames(parsed)
             guard !authors.isEmpty else { continue }
             if let first = result.authors.first,
                first.name.unicodeScalars.contains(where: \.isHanIdeograph)

@@ -473,10 +473,13 @@ struct PageLayout {
 
     static func isPageNumber(_ line: TextLine, height: CGFloat) -> Bool {
         let atEdge = line.bounds.midY > height * 0.925 || line.bounds.midY < height * 0.065
-        guard atEdge else { return false }
-        if line.text.count <= 5 && line.text.allSatisfy(\.isNumber) { return true }
-        let range = NSRange(line.text.startIndex..., in: line.text)
-        return line.text.count <= 12 && pageCounter.firstMatch(in: line.text, range: range) != nil
+        return atEdge && isFolio(line.text)
+    }
+
+    static func isFolio(_ text: String) -> Bool {
+        if (1...5).contains(text.count) && text.allSatisfy(\.isNumber) { return true }
+        let range = NSRange(text.startIndex..., in: text)
+        return text.count <= 12 && pageCounter.firstMatch(in: text, range: range) != nil
     }
 
     private static func uniqueSourceLines(_ lines: [TextLine]) -> [TextLine] {

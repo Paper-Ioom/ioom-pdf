@@ -40,9 +40,9 @@ enum PageMargins {
                 guard let first = parts.first, let last = parts.last,
                       first != last, lines[last].bounds.maxX - lines[first].bounds.minX > size.width * 0.42,
                       parts.contains(where: { hasPublicationCue(lines[$0].text) }),
-                      isFolio(lines[first].text) || isFolio(lines[last].text) else { continue }
+                      PageLayout.isFolio(lines[first].text) || PageLayout.isFolio(lines[last].text) else { continue }
                 for index in parts {
-                    add(lines[index], as: isFolio(lines[index].text) ? .pageNumber : top ? .header : .footer)
+                    add(lines[index], as: PageLayout.isFolio(lines[index].text) ? .pageNumber : top ? .header : .footer)
                     removed.insert(index)
                 }
             }
@@ -85,10 +85,6 @@ enum PageMargins {
         }
 
         func earlier(_ a: Int, _ b: Int) -> Bool { lines[a].bounds.midY < lines[b].bounds.midY }
-    }
-
-    private static func isFolio(_ value: String) -> Bool {
-        value.count <= 5 && value.allSatisfy(\.isNumber)
     }
 
     private static func hasPublicationCue(_ value: String) -> Bool {

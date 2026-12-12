@@ -155,12 +155,12 @@ private struct LayoutDrawing {
         if band.bounds.minY > 0.5 {
             line(from: CGPoint(x: 6, y: rect.maxY), to: CGPoint(x: page.maxX - 6, y: rect.maxY))
         }
-        if let gutter = band.gutter {
+        for gutter in band.dividers {
             line(from: CGPoint(x: gutter, y: rect.minY + 1), to: CGPoint(x: gutter, y: rect.maxY - 1))
         }
         context.restoreGState()
         let anchor = CGRect(x: 3, y: max(2, rect.maxY - 16), width: 1, height: 11)
-        tag("BAND \(number) / \(band.gutter == nil ? "1 COL" : "2 COL")", near: anchor, color: bandColor)
+        tag("BAND \(number) / \(band.columnCount) COL", near: anchor, color: bandColor)
     }
 
     func outline(_ mark: LayoutMark) {

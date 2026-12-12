@@ -7,6 +7,7 @@ private let captionPattern = try! NSRegularExpression(
 )
 private let chineseCaption = try! NSRegularExpression(pattern: #"^(图|表|算法)\s*\d+(?:\.\d+)*[a-z]?(?=\s|[:：]|$)"#,
                                                      options: .caseInsensitive)
+private let unnumberedTableCaption = try! NSRegularExpression(pattern: #"^Table\s*[:：]"#, options: .caseInsensitive)
 private let algorithmPattern = try! NSRegularExpression(
     pattern: #"^Algorithm\s+\d+(?:\.\d+)*\s+(?=\p{Lu})"#
 )
@@ -34,6 +35,8 @@ private struct VisualCandidate {
 extension PageLayout {
     func findVisuals(geometry: PageGeometry, cellText: ((CGRect) -> String?)?,
                      characters: ((CGRect) -> [SpatialCharacter])?,
+                     tableCharacters: ((CGRect) -> [SpatialCharacter])?, hasContentsTitle: Bool,
+                     marks: () -> PDFTableMarks,
                      rasterResources: PDFRasterResources? = nil,
                      analysis: PDFOpaqueMaskAnalysis.Reader? = nil) throws -> [PaperBlock] {
         let matches: [(index: Int, kind: PaperBlock.Kind)] = lines.indices.compactMap { index in
@@ -41,10 +44,25 @@ extension PageLayout {
             return (index: index, kind: kind)
         }
         var visuals: [PaperBlock] = []
-        var tableMarks: PDFTableMarks?
-        if !matches.isEmpty {
-            let starts = Set(matches.map(\.index))
-            let captions = matches.map { caption(at: $0.index, kind: $0.kind, starts: starts) }
+        var equationBlocks: [PaperBlock]?
+        var vectorRules: PDFGridRules?
+        var grids: [TableGrid]?
+        func rules() -> PDFGridRules {
+            if let vectorRules { return vectorRules }
+            let result = PDFGridRules(on: geometry)
+            vectorRules = result
+            return result
+        }
+        func ruledGrids() -> [TableGrid] {
+            if let grids { return grids }
+            let result = TableGrid.ruled(from: rules())
+            grids = result
+            return result
+        }
+        let starts = Set(matches.map(\.index))
+        let captions = matches.map { caption(at: $0.index, kind: $0.kind, starts: starts) }
+        var assigned = Set<Int>()
+        if !captions.isEmpty {
             let resources = rasterResources ?? PDFRasterResources.estimate(geometry.page)
             let regional = resources.needsTiledRendering
             let images = regional && captions.contains(where: { $0.kind == .figure })
@@ -90,6 +108,11 @@ extension PageLayout {
                 }) else { continue }
                 let caption = group.caption
                 var bounds = found.bounds
+                if caption.kind == .figure, !found.useCropOnly,
+                   let trimmed = separateFigureText(in: bounds, caption: caption, ink: ink, marks: marks) {
+                    bounds = trimmed.frame
+                    if let title = trimmed.title { visuals.append(title) }
+                }
                 if caption.kind == .table, !found.useCropOnly, let rule = ink.horizontalRules(in: bounds).last,
                    rule - bounds.minY > bodyHeight * 2,
                    sourceLines.contains(where: { line in
@@ -106,26 +129,147 @@ extension PageLayout {
                 if let note, note.bounds.minY < bounds.maxY {
                     bounds.size.height = note.bounds.minY - bounds.minY - 1
                 }
-                let table: PaperTable?
-                let textRows: [[String]]?
+                var table: PaperTable?
+                var textRows: [[String]]?
                 if caption.kind == .table, !found.useCropOnly {
-                    table = characters.flatMap { read in
-                        if tableMarks == nil { tableMarks = PDFTableMarks(geometry: geometry) }
-                        return recognizeTable(in: bounds, ink: ink, characters: read(bounds), marks: tableMarks!)
+                    if let characters = tableCharacters ?? characters {
+                        let glyphs = characters(bounds)
+                        table = recognizeTable(in: bounds, ink: ink, characters: glyphs, marks: marks(),
+                                               ruledGrids: ruledGrids)
+                        if table == nil, !glyphs.isEmpty,
+                           let compact = compactCaptionedTable(in: bounds, glyphs: glyphs, rules: rules(), marks: marks()) {
+                            bounds = compact.frame
+                            table = compact.table
+                        }
                     }
                     textRows = table?.rectangularRows ?? cellText.flatMap { simpleTable(in: bounds, ink: ink, cellText: $0) }
-                } else {
-                    table = nil
-                    textRows = nil
                 }
                 let steps = caption.kind == .algorithm
                     ? algorithmLines(in: bounds, readingCharacters: characters) : nil
                 visuals.append(PaperBlock(caption.kind, bounds: bounds, text: caption.text,
                                           captionBounds: caption.bounds, tableRows: textRows,
                                           note: note?.text, noteBounds: note?.bounds, algorithmLines: steps, table: table))
+                if let index = caption.indices.first { assigned.insert(index) }
             }
         }
-        return visuals + equations(outside: visuals)
+        if let tableCharacters, sourceLines.count >= 2 {
+            var occupied = visuals.flatMap { [$0.bounds, $0.noteBounds].compactMap { $0 } }
+                + captions.map(\.bounds)
+            func append(_ grid: TableGrid, glyphs: [SpatialCharacter]? = nil) {
+                let bounds = grid.bounds
+                guard bounds.minY >= topLimit - 2, bounds.maxY <= bottomLimit + 2,
+                      !occupied.contains(where: { bounds.intersection($0).isFiniteRegion }),
+                      sourceLines.lazy.filter({ bounds.contains($0.bounds.center) }).prefix(2).count == 2,
+                      let table = recognizeTable(on: grid, characters: glyphs ?? tableCharacters(bounds), marks: marks)
+                else { return }
+                let caption = nearbyTableCaption(for: bounds, from: captions, assigned: assigned)
+                let note = caption.flatMap { tableNote(near: bounds, caption: $0) }
+                visuals.append(PaperBlock(.table, bounds: bounds, text: caption?.text,
+                                          captionBounds: caption?.bounds, tableRows: table.rectangularRows,
+                                          note: note?.text, noteBounds: note?.bounds, table: table))
+                if let index = caption?.indices.first { assigned.insert(index) }
+                if let note { occupied.append(note.bounds) }
+                occupied.append(bounds)
+            }
+            for grid in ruledGrids() { append(grid) }
+            if !hasContentsTitle {
+                // Numbered equations can also align in columns. Reserve their regions
+                // before searching for borderless tables among the remaining text.
+                let display = equations(outside: visuals)
+                occupied += display.map(\.bounds)
+                for window in alignedTableWindows(excluding: occupied) {
+                    let glyphs = tableCharacters(window).filter { glyph in
+                        !occupied.contains { $0.contains(glyph.bounds.center) }
+                    }
+                    for grid in alignedTableGrids(in: glyphs) { append(grid, glyphs: glyphs) }
+                }
+                equationBlocks = display
+            }
+        }
+        return visuals + (equationBlocks ?? equations(outside: visuals))
+    }
+
+    /// A loose ink band can bridge the whitespace to a title. Only trim its
+    /// outer edge, and only if the remaining ink still supports a figure.
+    private func separateFigureText(in frame: CGRect, caption: Caption, ink: InkMap,
+                                    marks: () -> PDFTableMarks) -> (frame: CGRect, title: PaperBlock?)? {
+        guard frame.height > bodyHeight * 6 else { return nil }
+        let inside = lines.filter { frame.contains($0.bounds.center) }
+        guard !inside.isEmpty else { return nil }
+        var region = frame
+        var title: PaperBlock?
+        if caption.bounds.minY >= frame.maxY {
+            let first = inside[0], a = first.bounds
+            // A short prose sample may have limited the original search to
+            // one side of a centered title. Check the opposite side as well.
+            if split == nil, abs(a.midX - size.width / 2) < bodyHeight,
+               a.minX < frame.minX || a.maxX > frame.maxX {
+                let reflected = frame.offsetBy(dx: 2 * (a.midX - frame.midX), dy: 0)
+                // Allow for optical centering and side bearings before
+                // recomputing the tight ink bounds.
+                region = frame.union(reflected).insetBy(dx: -bodyHeight, dy: 0)
+                    .intersection(CGRect(origin: .zero, size: size))
+            }
+            guard a.minY <= frame.minY + 5, a.height >= bodyHeight * 1.18,
+                  a.width > region.width * 0.47, abs(a.midX - region.midX) < bodyHeight,
+                  first.text.first?.isUppercase == true, first.text.split(separator: " ").count >= 3,
+                  isTitleCandidate(first) else { return nil }
+            var rows = [first]
+            if inside.count > 1 {
+                let b = inside[1].bounds
+                if abs(a.midX - b.midX) < bodyHeight, abs(a.height - b.height) < 1.5,
+                   (0...bodyHeight * 0.65).contains(b.minY - a.maxY) { rows.append(inside[1]) }
+            }
+            let box = rows.reduce(CGRect.null) { $0.union($1.bounds) }
+            // Glyph descenders and raster rounding can extend a few points
+            // past PDFKit's line box. Require a real white gap after that ink.
+            let tolerance = max(3, a.height * 0.22)
+            guard inside.dropFirst(rows.count).first.map({ $0.bounds.minY - box.maxY > bodyHeight }) ?? true,
+                  let start = ink.bands(in: region, joiningGap: 5).first(where: { $0.maxY > box.maxY + tolerance })?.minY,
+                  start > box.maxY + 5, start - box.maxY < bodyHeight * 3 else { return nil }
+            region = region.divided(atDistance: start - region.minY - 2, from: .minYEdge).remainder
+            title = PaperBlock(.heading, bounds: box, text: joinProse(rows), headingLevel: 2)
+        } else {
+            // A numbered section under a chart can also be preceded by the
+            // first paragraph of a new two-column band.
+            guard let heading = inside.last(where: { line in
+                line.bounds.minY > frame.midY && line.bounds.height >= bodyHeight * 0.9
+                    && line.text.first?.isNumber == true && line.text.count >= 14
+                    && line.text.range(of: #"^\d+(?:\.\d+)+\.?\s+\p{Lu}"#, options: .regularExpression) != nil
+            }), marks().dominantFont(in: heading.bounds)?.bold == true else { return nil }
+            var end = heading.bounds.minY
+            if let split, caption.column == nil {
+                let prose = inside.filter { $0.bounds.minY < end && $0.bounds.minY > frame.midY
+                    && $0.bounds.height >= bodyHeight * 0.95 && $0.text.count >= 30 }
+                if prose.contains(where: { $0.bounds.maxX < split }), prose.contains(where: { $0.bounds.minX > split }) {
+                    end = prose.map(\.bounds.minY).min() ?? end
+                }
+            }
+            region.size.height = end - frame.minY - 1
+        }
+        let remaining = ink.bands(in: region, joiningGap: 25)
+        guard region.height > frame.height * 0.5, remaining.count == 1, let band = remaining.first,
+              band.height > region.height * 0.7,
+              ink.hasFigureEvidence(in: band, text: inside.filter { band.contains($0.bounds.center) }) else { return nil }
+        return (band.insetBy(dx: -2, dy: -2).intersection(region), title)
+    }
+
+    private func nearbyTableCaption(for bounds: CGRect, from captions: [Caption], assigned: Set<Int>) -> Caption? {
+        let nearby = captions.compactMap { caption -> (Caption, CGFloat)? in
+            guard caption.kind == .table, let index = caption.indices.first, !assigned.contains(index) else { return nil }
+            let overlap = min(bounds.maxX, caption.bounds.maxX) - max(bounds.minX, caption.bounds.minX)
+            let top = min(bounds.maxY, caption.bounds.maxY)
+            let bottom = max(bounds.minY, caption.bounds.minY)
+            let distance = bottom - top
+            guard overlap >= min(bounds.width, caption.bounds.width) * 0.45,
+                  distance >= 0, distance <= max(22, bodyHeight * 2.4),
+                  !sourceLines.contains(where: { line in
+                      line.bounds.midY > top + 1 && line.bounds.midY < bottom - 1
+                          && line.bounds.midX > bounds.minX && line.bounds.midX < bounds.maxX
+                  }) else { return nil }
+            return (caption, distance)
+        }
+        return nearby.min(by: { $0.1 < $1.1 })?.0
     }
 
     private func tableNote(near bounds: CGRect, caption: Caption) -> TextLine? {
@@ -155,6 +299,16 @@ extension PageLayout {
     }
 
     static func captionKind(_ text: String) -> PaperBlock.Kind? {
+        // All Latin caption labels start with Fi, Ta or Al. Most prose and equation
+        // fragments can skip the regular expressions entirely.
+        let bytes = text.utf8
+        guard let first = bytes.first else { return nil }
+        if first < 128, let second = bytes.dropFirst().first, second < 128 {
+            switch (Unicode.Scalar(first | 32), Unicode.Scalar(second | 32)) {
+            case ("f", "i"), ("t", "a"), ("a", "l"): break
+            default: return nil
+            }
+        }
         let range = NSRange(text.startIndex..., in: text)
         if let match = captionPattern.firstMatch(in: text, range: range)
             ?? chineseCaption.firstMatch(in: text, range: range),
@@ -165,6 +319,7 @@ extension PageLayout {
             default: return .figure
             }
         }
+        if unnumberedTableCaption.firstMatch(in: text, range: range) != nil { return .table }
         return algorithmPattern.firstMatch(in: text, range: range) == nil ? nil : .algorithm
     }
 

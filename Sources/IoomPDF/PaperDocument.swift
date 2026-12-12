@@ -86,13 +86,16 @@ public struct ParseOptions: Sendable {
     public var recognitionLanguages: [String]
     /// Maximum number of page readers for article parsing. Nil selects a limit for the document.
     public var maxConcurrentPages: Int?
+    /// Try simple horizontal text in Core Graphics before requesting PDFKit selections.
+    public var useDirectText: Bool
 
     public init(useOCR: Bool = true, detectVisuals: Bool = true, recognitionLanguages: [String] = [],
-                maxConcurrentPages: Int? = nil) {
+                maxConcurrentPages: Int? = nil, useDirectText: Bool = true) {
         self.useOCR = useOCR
         self.detectVisuals = detectVisuals
         self.recognitionLanguages = recognitionLanguages
         self.maxConcurrentPages = maxConcurrentPages
+        self.useDirectText = useDirectText
     }
 }
 
@@ -166,8 +169,13 @@ public final class PaperDocument {
     func readArticlePages(options: ParseOptions) throws -> [ParsedPage] {
         let count = pageCount
         let cpus = ProcessInfo.processInfo.activeProcessorCount
-        let automatic = min(4, max(1, count / 4))
+        let automatic = count < 6 ? 1 : min(6, (count + 2) / 3)
         let workers = max(1, min(options.maxConcurrentPages ?? automatic, count, cpus))
+        // A full scan holds a 216 dpi image through footnote recognition.
+        // Keep its previous concurrency budget when adding text readers.
+        let scanLimit = min(4, max(1, count / 4))
+        let scanSlots = options.useOCR && options.maxConcurrentPages == nil && workers > scanLimit
+            ? DispatchSemaphore(value: scanLimit) : nil
         let reference = options.detectVisuals || (workers > 1 && options.useOCR) ? document.documentRef : nil
         let rasterPlan = reference.map { reference in
             (1...count).map { reference.page(at: $0).map(PDFRasterResources.estimate) }
@@ -184,13 +192,35 @@ public final class PaperDocument {
         let rasterCosts = workers > 1 ? rasterPlan?.map { $0?.schedulingCost ?? 0 } ?? [] : []
         let work = PageWork(count: count, rasterCosts: rasterCosts, preparesAnalysis: !maskPages.isEmpty)
         let readAvailable: @Sendable (PaperDocument) -> Void = { reader in
+            var preferred: [Int] = []
             while let index = work.takeSample() {
-                work.finishSample(reader.sampleMargins(at: index), at: index)
+                let sample = reader.sampleMargins(at: index, options: options)
+                // PDFKit keeps its text index on the document that read the
+                // sample. A table or algorithm needs that index again for glyphs.
+                if workers > 1, options.detectVisuals, rasterCosts.isEmpty || rasterCosts[index] == 0,
+                   let sample, sample.native.lines.contains(where: {
+                       let kind = PageLayout.captionKind($0.text)
+                       return kind == .table || kind == .algorithm
+                   }) {
+                    preferred.append(index)
+                }
+                work.finishSample(sample, at: index)
+            }
+            // Warm one more text index while slower samples are still in flight.
+            // Keep the PDFKit page on this reader and defer layout until the
+            // running headers and footers are known.
+            var warmed: (index: Int, lines: NativePageText?)?
+            if preferred.isEmpty, let index = work.reserveWhileSampling() {
+                let native: NativePageText? = autoreleasepool {
+                    guard let (page, geometry) = try? reader.sourcePage(at: index) else { return nil }
+                    return reader.nativeLines(page, geometry: geometry, options: options)
+                }
+                warmed = (index, native)
             }
             let margins = work.repeatedMargins()
             var analysisReader: PDFOpaqueMaskAnalysis.Reader?
             var openedAnalysis = maskPages.isEmpty
-            while let (index, lines) = work.takePage() {
+            while let (index, lines) = work.takePage(preferred: &preferred, warmed: &warmed) {
                 let resources = rasterPlan?[index]
                 if !openedAnalysis, resources?.needsTiledRendering == true {
                     analysisReader = work.openAnalysis()
@@ -199,7 +229,7 @@ public final class PaperDocument {
                 work.finish(Result {
                     try reader.readPage(at: index, options: options, margins: margins,
                                         recognizeFront: index == 0, preparedLines: lines,
-                                        rasterResources: resources, analysisReader: analysisReader)
+                                        rasterResources: resources, analysisReader: analysisReader, scanSlots: scanSlots)
                 }, at: index)
             }
         }
@@ -226,16 +256,20 @@ public final class PaperDocument {
     }
 
     private func readPage(at index: Int, options: ParseOptions, margins: Set<RunningLine>, recognizeFront: Bool,
-                          preparedLines: [TextLine]? = nil, rasterResources: PDFRasterResources? = nil,
-                          analysisReader: PDFOpaqueMaskAnalysis.Reader? = nil)
+                          preparedLines: NativePageText? = nil, rasterResources: PDFRasterResources? = nil,
+                          analysisReader: PDFOpaqueMaskAnalysis.Reader? = nil, scanSlots: DispatchSemaphore? = nil)
         throws -> ParsedPage {
         try autoreleasepool {
             let (page, geometry) = try sourcePage(at: index)
-            var lines = preparedLines ?? nativeLines(page, geometry: geometry)
+            let native = preparedLines ?? nativeLines(page, geometry: geometry, options: options)
+            var lines = native.lines
             var scan: ScanOCR.Page?
             var usedOCR = false
             var ocrError: String?
-            if options.useOCR && !hasUsableText(lines, pageHeight: geometry.size.height) {
+            let needsScan = options.useOCR && !hasUsableText(lines, pageHeight: geometry.size.height)
+            defer { if needsScan { scanSlots?.signal() } }
+            if needsScan {
+                scanSlots?.wait()
                 do {
                     let recognized = try ScanOCR.recognize(geometry, languages: options.recognitionLanguages)
                     if !recognized.rows.isEmpty {
@@ -269,6 +303,10 @@ public final class PaperDocument {
                 if spatialPage == nil { spatialPage = spatialCharacters(on: page, geometry: geometry) }
                 return (spatialPage ?? []).filter { rect.contains($0.bounds.center) }
             }
+            func readRegionCharacters(_ rect: CGRect) -> [SpatialCharacter] {
+                if let spatialPage { return spatialPage.filter { rect.contains($0.bounds.center) } }
+                return spatialCharacters(on: page, geometry: geometry, in: rect)
+            }
             let sidebar = !usedOCR
                 ? PublicationSidebar.extract(from: lines, size: geometry.size, characters: readCharacters) : nil
             if let sidebar { lines = sidebar.body }
@@ -286,29 +324,66 @@ public final class PaperDocument {
                                     topLimit: top, bottomLimit: bottom, preferredGutter: initial?.split)
             let analysis = rasterResources?.needsTiledRendering == true && rasterResources?.canSimplifySoftMasks == true
                 ? analysisReader : nil
+            var pageMarks = native.marks
+            func marks() -> PDFTableMarks {
+                if let pageMarks { return pageMarks }
+                let result = PDFTableMarks(geometry: geometry)
+                pageMarks = result
+                return result
+            }
+            let hasContentsTitle = front?.front.title.map { PageLayout.isContentsHeading($0.text) } ?? false
+            // Some bylines have no explicit name separators. Geometry still identifies the front-matter band.
+            let bylineBand: Range<CGFloat>?
+            if let titleBottom = front?.front.title?.regions.map(\.bounds.maxY).max(),
+               let abstractTop = front?.front.abstract?.regions.map(\.bounds.minY).min(),
+               abstractTop > titleBottom {
+                bylineBand = titleBottom..<abstractTop
+            } else {
+                bylineBand = nil
+            }
             let visuals = options.detectVisuals ? try layout.findVisuals(
                 geometry: geometry, cellText: usedOCR ? nil : { page.selection(for: geometry.pdfRect($0))?.string },
-                characters: usedOCR ? nil : readCharacters, rasterResources: rasterResources, analysis: analysis
+                characters: usedOCR ? nil : readCharacters, tableCharacters: usedOCR ? nil : readRegionCharacters,
+                hasContentsTitle: hasContentsTitle,
+                marks: marks, rasterResources: rasterResources, analysis: analysis
             ) : []
-            let pageLayout = layout.compose(visuals: visuals, firstPage: index == 0 && front?.front.title == nil,
+            var chartTitles: [PaperBlock] = []
+            if options.useOCR, options.detectVisuals, !usedOCR, visuals.isEmpty, native.wideImages.count >= 2 {
+                do {
+                    chartTitles = try ScanOCR.chartTitles(in: native.wideImages, lines: lines,
+                                                          geometry: geometry, languages: options.recognitionLanguages)
+                } catch {
+                    ocrError = error.localizedDescription
+                }
+            }
+            let pageLayout = layout.compose(visuals: visuals + chartTitles, firstPage: index == 0 && front?.front.title == nil,
                                             classifyLocalTitles: usedOCR,
                                             recognizeScannedNotes: scan.map { recognized in
                 { rows, starts in ScanFootnotes.extract(from: rows, before: starts, layout: layout, scan: recognized) }
             }, markNativeReferences: usedOCR ? nil : { body, notes in
                 FootnoteMark.raiseNativeReferences(in: body, to: notes, geometry: geometry, characters: readCharacters)
-            })
+            }, headingFont: usedOCR ? nil : { line in
+                marks().dominantFont(in: line.bounds)
+            }, hasContentsTitle: hasContentsTitle, bylineBand: bylineBand,
+               frontTitle: front?.front.title?.regions.first?.bounds,
+               columnCharacters: usedOCR ? nil : readRegionCharacters)
             let result = PaperPage(index: index, size: geometry.size,
                                    blocks: (sidebar?.blocks ?? []) + pageLayout.blocks,
-                                   usedOCR: usedOCR, ocrError: ocrError,
+                                   usedOCR: usedOCR || !chartTitles.isEmpty, ocrError: ocrError,
                                    margins: pageMargins.isEmpty ? nil : pageMargins, readingBands: pageLayout.bands)
             return (result, front?.front)
         }
     }
 
-    private func sampleMargins(at index: Int) -> PageMarginSample? {
+    private func sampleMargins(at index: Int, options: ParseOptions) -> PageMarginSample? {
         autoreleasepool {
             guard let (page, geometry) = try? sourcePage(at: index) else { return nil }
-            let lines = nativeLines(page, geometry: geometry)
+            let lines = nativeLines(page, geometry: geometry, options: options)
+            if lines.marks != nil {
+                // RunningLine uses the outer edge of the line box to test the margin.
+                let margins = lines.lines.compactMap { RunningLine($0, size: geometry.size) }
+                return PageMarginSample(native: lines, margins: Set(margins))
+            }
             // Edge selections can truncate a line differently from the full text layer.
             // Read them from the same warmed PDFKit page to preserve the margin keys.
             let height = geometry.size.height * RunningLine.marginFraction
@@ -323,7 +398,7 @@ public final class PaperDocument {
                     return RunningLine(line, size: geometry.size)
                 }
             }
-            return PageMarginSample(lines: lines, margins: Set(pageMargins))
+            return PageMarginSample(native: lines, margins: Set(pageMargins))
         }
     }
 
@@ -384,16 +459,27 @@ public final class PaperDocument {
         return (page, try PageGeometry(page: page, index: index))
     }
 
-    private func nativeLines(_ page: PDFPage, geometry: PageGeometry) -> [TextLine] {
+    private func nativeLines(_ page: PDFPage, geometry: PageGeometry, options: ParseOptions) -> NativePageText {
+        if options.useDirectText, let simple = PDFTableMarks.simplePage(geometry) {
+            return NativePageText(lines: simple.lines, wideImages: [], marks: simple.marks)
+        }
         let count = page.numberOfCharacters
         guard count > 0, let selection = page.selection(for: NSRange(location: 0, length: count)) else {
-            return []
+            return NativePageText(lines: [], wideImages: [])
         }
-        return selection.selectionsByLine().compactMap { selection in
+        var wideImages: [CGRect] = []
+        let lines: [TextLine] = selection.selectionsByLine().compactMap { selection in
             guard let text = selection.string else { return nil }
             let bounds = geometry.upright(selection.bounds(for: page)).intersection(geometry.bounds)
+            // Keep only the placement, never the decoded image, during margin sampling.
+            if text.first == "\u{FFFC}", bounds.width > geometry.size.width * 0.5,
+               bounds.width > bounds.height * 1.6, bounds.height > geometry.size.height * 0.12,
+               bounds.height < geometry.size.height * 0.4, wideImages.count < 5 {
+                wideImages.append(bounds)
+            }
             return TextLine(text: text, bounds: bounds)
         }
+        return NativePageText(lines: lines, wideImages: wideImages)
     }
 
     private func hasUsableText(_ lines: [TextLine], pageHeight: CGFloat) -> Bool {
@@ -412,8 +498,14 @@ public final class PaperDocument {
     }
 }
 
-private struct PageMarginSample {
+private struct NativePageText {
     let lines: [TextLine]
+    let wideImages: [CGRect]
+    var marks: PDFTableMarks?
+}
+
+private struct PageMarginSample {
+    let native: NativePageText
     let margins: Set<RunningLine>
 }
 
@@ -428,12 +520,13 @@ private final class PageWork: @unchecked Sendable {
     private let sampleIndices: [Int]
     private var nextSample = 0
     private var marginOccurrences: [RunningLine: Int] = [:]
-    private var preparedLines: [Int: [TextLine]] = [:]
+    private var preparedLines: [Int: NativePageText] = [:]
     private let heavyPages: [Int]
     private let regularPages: [Int]
     private let rasterCharges: [Int]
     private var nextHeavy = 0
     private var nextRegular = 0
+    private var takenEarly = Set<Int>()
     private var decodeAvailable = PageWork.decodeCapacity
     private var firstFailure: Int
     private var pages: [Result<PaperDocument.ParsedPage, Error>?]
@@ -482,7 +575,7 @@ private final class PageWork: @unchecked Sendable {
         defer { pendingSamples.leave() }
         guard let result else { return }
         lock.withLock {
-            preparedLines[index] = result.lines
+            preparedLines[index] = result.native
             for key in result.margins { marginOccurrences[key, default: 0] += 1 }
         }
     }
@@ -492,9 +585,30 @@ private final class PageWork: @unchecked Sendable {
         return lock.withLock { Set(marginOccurrences.compactMap { key, count in count >= 2 ? key : nil }) }
     }
 
-    func takePage() -> (index: Int, lines: [TextLine]?)? {
+    func reserveWhileSampling() -> Int? {
+        guard pendingSamples.wait(timeout: .now()) == .timedOut else { return nil }
+        return lock.withLock {
+            // Another reader can start the main queue between the wait and lock.
+            guard nextRegular == 0, let index = regularPages.reversed().first(where: {
+                !sampleIndices.contains($0) && !takenEarly.contains($0)
+            }) else { return nil }
+            takenEarly.insert(index)
+            return index
+        }
+    }
+
+    func takePage(preferred: inout [Int], warmed: inout (index: Int, lines: NativePageText?)?)
+        -> (index: Int, lines: NativePageText?)? {
         lock.withLock {
             while true {
+                // Only regular pages qualify. Other readers may already have
+                // taken a preferred page from the ordinary queue.
+                while let index = preferred.popLast() {
+                    if index < firstFailure, let native = preparedLines.removeValue(forKey: index) {
+                        takenEarly.insert(index)
+                        return (index, native)
+                    }
+                }
                 while nextHeavy < heavyPages.count, heavyPages[nextHeavy] >= firstFailure { nextHeavy += 1 }
                 if nextHeavy < heavyPages.count {
                     let index = heavyPages[nextHeavy]
@@ -505,9 +619,14 @@ private final class PageWork: @unchecked Sendable {
                         return (index, preparedLines.removeValue(forKey: index))
                     }
                 }
-                if nextRegular < regularPages.count, regularPages[nextRegular] < firstFailure {
+                if let ready = warmed, ready.index < firstFailure {
+                    warmed = nil
+                    return ready
+                }
+                while nextRegular < regularPages.count, regularPages[nextRegular] < firstFailure {
                     let index = regularPages[nextRegular]
                     nextRegular += 1
+                    if takenEarly.remove(index) != nil { continue }
                     return (index, preparedLines.removeValue(forKey: index))
                 }
                 guard nextHeavy < heavyPages.count else { return nil }

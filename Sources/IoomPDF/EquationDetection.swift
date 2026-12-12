@@ -52,7 +52,9 @@ extension PageLayout {
                 let value = line.text
                 let number = abs(bounds.maxX - labelMargin) < max(16, bodyHeight * 1.65) ? labelled[index] : nil
                 let numbered = number != nil
-                let hasOperator = value.contains { "=∑∏∫√≈≤≥≠∝∂∇∥".contains($0) }
+                // Most prose is ASCII. Avoid searching the Unicode operator
+                // string once per character on those lines.
+                let hasOperator = value.contains { $0.isASCII ? $0 == "=" : "∑∏∫√≈≤≥≠∝∂∇∥".contains($0) }
                 if isProseBoundary(line, lane: lane, hasOperator: hasOperator, numbered: numbered) {
                     prose.append(line)
                 } else if numbered || hasOperator || value.count <= 64 {
@@ -138,6 +140,11 @@ extension PageLayout {
         if margin, let firstWord, proseOpenings.contains(firstWord) { return true }
         if margin, !numbered, sentenceContinuation.firstMatch(in: text,
                 range: NSRange(text.startIndex..., in: text)) != nil { return true }
+        // Two expressions may share a number, with a conjunction on the
+        // second fragment. Uppercase operands in "and lim ABC + DEF" would
+        // otherwise count as prose and suppress the entire display row.
+        if !margin, firstWord == "and", words.count >= 3, mathWords.contains(words[1].lowercased()),
+           words.dropFirst(2).allSatisfy({ $0.count == 1 || $0.allSatisfy(\.isUppercase) }) { return false }
         let meaningful = words.filter { $0.count >= 3 && !mathWords.contains($0.lowercased()) }.count
         if meaningful >= 3, !hasOperator || meaningful >= 4 || margin { return true }
         // Preserve short wrapping tails, for example “formulated as”.

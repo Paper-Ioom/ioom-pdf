@@ -14,10 +14,11 @@
 
 <p align="center">
   <strong>A lightweight, on-device PDF engine for scholarly papers on macOS.</strong><br>
-  Parse digital and scanned papers into structured JSON or Markdown.
+  Parse digital and scanned papers into structured JSON or Markdown.<br>
+  <a href="https://github.com/theorionaltas/ioom-pdf/tree/v0.1.9">v0.1.9</a> · <a href="#quick-start">Quick start</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#swift-integration">Swift integration</a>
 </p>
 
-- **Native Swift core.** PDFKit reads text and geometry. Vision runs OCR locally when a page has no usable text layer.
+- **Native Swift core.** On supported pages, Core Graphics reads horizontal text, font metrics and image placements in one pass. This includes mixed fonts, mapped Greek symbols and small page-number overlays. If the encoding or layout is ambiguous, PDFKit reads the whole page. Vision runs locally on scans and can read titles from repeated bitmap charts.
 - **Paper structure.** Recover titles, authors, affiliations, abstracts, funding, sections, figures, tables, equations, pseudocode, and linked footnotes where the source supports them.
 - **Source fidelity.** Export editable table cells and preserve detected spans, bold, and underlines. Show figure previews as SVG where supported, or request exact PDF crops.
 - **Optional LaTeX.** Recognize inline and displayed math locally, with original display numbers and source positions.
@@ -44,7 +45,7 @@ The CLI draws these overlays on the PDF. Numbers show reading order, colors iden
 Requires macOS 13 or later and Swift 5.9 or later.
 
 ```sh
-git clone https://github.com/theorionaltas/ioom-pdf.git
+git clone --branch v0.1.9 https://github.com/theorionaltas/ioom-pdf.git
 cd ioom-pdf
 swift build -c release
 .build/release/ioom-pdf paper.pdf
@@ -69,8 +70,9 @@ Markdown assets are saved next to the file in a directory such as `paper-assets/
 | Option | Effect |
 | --- | --- |
 | `--format json\|markdown` | Pick an output format. A `.md` or `.markdown` path selects Markdown automatically. |
-| `--jobs N` | Cap concurrent page readers. Automatic parallelism scales up to four readers. |
-| `--no-ocr` / `--ocr-language TAG` | Disable Vision OCR or add a recognition language such as `en-US` or `zh-Hans`. |
+| `--jobs N` | Set the maximum number of concurrent page readers. Automatic mode uses up to six readers and limits full-page OCR to at most four pages at a time. |
+| `--pdfkit-text` | Use PDFKit for all text layers. In Swift, set `ParseOptions(useDirectText: false)`. Use this mode to reproduce PDFKit's exact floating-point coordinates. |
+| `--no-ocr` / `--ocr-language TAG` | Disable both page and chart OCR or add a recognition language such as `en-US` or `zh-Hans`. |
 | `--text-only` | Skip visual block detection. |
 | `--figure-format auto\|pdf\|png` | Select Markdown figure assets. |
 | `--overwrite` | Replace an existing output file. |
@@ -87,31 +89,60 @@ The CLI and macOS apps use the same Swift library. `PaperDocument` exposes per-p
 
 ![Parsing flow from PDF metadata and native text or Vision OCR to classified blocks, reading order, article assembly, and export](docs/images/parsing-workflow.png)
 
-The engine samples recurring page margins before reading pages. It classifies blocks within vertical reading bands, attaches captions to visual regions, then assembles the pages in source order. Assembly rejoins split paragraphs and resolves footnote and object references when their targets can be identified.
+The engine samples page margins for recurring headers and footers, then reuses those lines during layout analysis. Within each vertical band it identifies columns, joins wrapped headings and orders the text. Table detection starts with captions, then checks grid lines and aligned cells for tables without captions. Assembly rejoins split paragraphs and resolves footnote and object references when their targets can be identified.
 
-## Comparison on Apple Silicon
+## Benchmarks
 
-Measured on an Apple M2 Pro with 16 GB of RAM. Each tool exported local JSON from the same 22-page FedBAT paper and the same two image-only PLOS pages. Time is the median of three separate process runs after one warm-up. RSS is the highest peak observed across the three runs. The comparison excludes LaTeX recognition and image previews.
+### ODL-Bench
 
-| Parser | FedBAT time | FedBAT peak RSS | Scan time | Scan peak RSS |
+Ioom PDF v0.1.9 exported Markdown for **200 of 200 PDFs**. The largest improvements since v0.1.5 were in table and heading recognition. We used these pages to refine the parser, so the scores measure progress on this corpus. Results on unseen layouts may differ.
+
+| Parser | Overall | Reading order (NID) | Tables (TEDS) | Headings (MHS) |
 | --- | ---: | ---: | ---: | ---: |
-| **Ioom PDF v0.1** | 0.77 s | 155.9 MiB | **0.86 s** | **125.9 MiB** |
-| [LiteParse](https://github.com/run-llama/liteparse) 2.23.3 | **0.39 s** | **100.7 MiB** | 1.18 s | 183.8 MiB |
-| [PyMuPDF4LLM](https://pymupdf.readthedocs.io/en/latest/pymupdf4llm/index.html) 2.2 | 9.95 s | 778.8 MiB | 3.46 s | 458.2 MiB |
-| [Docling](https://github.com/docling-project/docling) 2.158.0 | 19.85 s | 3,072.5 MiB | 10.30 s | 1,380.6 MiB |
+| **Ioom PDF v0.1.9** | **0.8791** | 0.8907 | 0.7799 | **0.8768** |
+| Ioom PDF v0.1.5 | 0.6884 | 0.8699 | 0.2705 | 0.3449 |
+| OpenDataLoader PDF 2.2.1 | 0.8312 | 0.9023 | 0.4887 | 0.7395 |
+| OpenDataLoader PDF 2.2.1 Hybrid | 0.9066 | 0.9337 | 0.9276 | 0.8208 |
+
+Higher scores are better. The same [ODL-Bench evaluator](https://github.com/opendataloader-project/opendataloader-bench/tree/7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109) scored Ioom's local exports and the published OpenDataLoader predictions. Reading order covers 200 pages, tables 42 and headings 107. The overall score averages the applicable metrics on each page, then averages across pages.
+
+On an Apple M2 Pro with 16 GB RAM, the v0.1.9 CLI exported all 200 files sequentially in **23.64 s**. Median time was **95 ms** per file and p95 was **254 ms**. Median peak RSS was **25.5 MiB** and the highest was **145.5 MiB**. [Per-page results](docs/benchmarks/v0.1.9-odl.csv) · [Scoring and test setup](docs/benchmark.md#odl-bench-corpus)
+
+### Paper exports on Apple Silicon
+
+The table shows local JSON exports on the same Mac. Each run starts a fresh process and includes parsing and writing the file. Times are medians after one warm-up. Peak RSS is the highest observed for the CLI process. Separate LaTeX worker and system OCR service memory are excluded.
+
+| Paper | Pages | Runs | Time | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| FedBAT | 22 | 11 | 0.389 s | 103.0 MiB |
+| FedBAT with LaTeX | 22 | 5 | 1.347 s | 101.3 MiB |
+| Nash, image-only scan | 2 | 11 | 1.019 s | 117.2 MiB |
+| PLOS, *Effective Statistical Practice* | 8 | 5 | 0.111 s | 37.6 MiB |
+| Mask R-CNN | 9 | 7 | 0.289 s | 72.9 MiB |
+| Attention Is All You Need | 11 | 7 | 0.142 s | 50.0 MiB |
+| BERT | 16 | 9 | 0.207 s | 66.7 MiB |
+
+Across 12 PDFs (117 pages), automatic and single-reader parsing produced byte-identical JSON. On FedBAT, the LaTeX export contained 420 inline and 82 display formulas. The regression checks verify formula content, display numbers, figure crops and table formatting. [Test details and raw runs](docs/benchmark.md#paper-exports)
+
+### LiteParse comparison
+
+In a separate three-run comparison, both tools exported JSON from the same PDFs. The scan here is a two-page PLOS rasterization at 180 DPI. Timings vary between runs and the parsers expose different JSON fields.
+
+| Parser | FedBAT time | Peak RSS | PLOS scan time | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Ioom PDF v0.1.9 | 0.31 s | 100.9 MiB | 0.94 s | 131.7 MiB |
+| [LiteParse](https://github.com/run-llama/liteparse) 2.23.3 | 0.31 s | 99.0 MiB | 1.37 s | 185.5 MiB |
 
 | Parser | Reading order pairs | FedBAT Table 1 cells | Scan character error ↓ |
 | --- | ---: | ---: | ---: |
-| **Ioom PDF v0.1** | 45/45 | 12/12 | 0.05% |
-| LiteParse | 34/45 | — | 0.00% |
-| PyMuPDF4LLM | 45/45 | 12/12 | 0.00% |
-| Docling | 45/45 | 12/12 | 0.05% |
+| Ioom PDF v0.1.9 | 45/45 | 12/12 | 0.05% |
+| LiteParse 2.23.3 | 34/45 | — | 0.00% |
 
-The checks cover ten reading anchors on one two-column page, twelve numeric cells in two rows, and 1,987 normalized characters from three scan paragraphs. The tested LiteParse CLI JSON omitted typed table cells, so the table score is unavailable for that output. These are sample-level results. The tools export different JSON detail, and the scan was created by rasterizing a clean PDF. [Setup, raw timings, and scoring method](docs/benchmark.md)
+These spot checks cover ten reading anchors, twelve numeric cells and 1,987 normalized characters. LiteParse's tested output omitted typed table cells, so that check is unavailable. [Methods, raw runs and earlier PyMuPDF4LLM and Docling comparisons](docs/benchmark.md#local-parser-comparison)
 
 ## Swift integration
 
-Add the repository as a Swift package in Xcode and link your app to the `IoomPDF` product. Use the `main` branch as the dependency rule.
+Add the repository as a Swift package in Xcode and link your app to the `IoomPDF` product. Choose version `0.1.9` to match the release tested above.
 
 ```swift
 import Foundation
@@ -136,6 +167,8 @@ Call `parsePage(at:)` for a single page. Use a block's `region.pageIndex` and `r
 | `formulas` | Optional LaTeX with display equation numbers, source positions, and inline UTF-16 ranges. |
 
 Optional fields appear when the engine has evidence for them. Page and block indices are zero-based. Bounds use PDF points from the top-left corner of the upright visible page. A rectangle is encoded as `[[x, y], [width, height]]`.
+
+Each entry in `pages[].readingBands` covers a vertical region of the page. A single-column band omits `gutter`. A two-column band gives the x coordinate of the divider in `gutter`. Bands with three or four columns also include `gutters`, an array of all divider positions from left to right. Its first value matches `gutter`.
 
 ## Tests and license
 

@@ -41,6 +41,7 @@ struct FrontMatterExtraction {
 
 extension PageLayout {
     func recognizeFrontMatter() -> FrontMatterExtraction? {
+        if panelBand(in: lines) != nil { return nil }
         let top = lines.indices.filter { lines[$0].bounds.minY < size.height * 0.49 }
         let abstractIndex = top.first { index in matches(abstractLabel, lines[index].text) }
         let titleLimit = abstractIndex.map { lines[$0].bounds.minY - 8 } ?? size.height * 0.28
@@ -48,17 +49,51 @@ extension PageLayout {
             let line = lines[index]
             return line.bounds.minY < titleLimit && line.bounds.minY < size.height * 0.26
                 && line.bounds.height >= bodyHeight * 1.25 && line.text.count < 165
+                && isTitleCandidate(line)
                 && PaperSectionKind.fromHeading(line.text) == nil
+                && Self.captionKind(line.text) == nil
+        }
+        // A centered table cell has company along its baseline. Text in an
+        // adjacent column beside a much larger display title can be ignored.
+        func hasPeer(_ index: Int) -> Bool {
+            let box = lines[index].bounds
+            return [index - 1, index + 1].contains { other in
+                guard lines.indices.contains(other) else { return false }
+                let peer = lines[other].bounds
+                return peer.height >= box.height * 0.6 && abs(peer.midY - box.midY) < min(5, box.height * 0.4)
+            }
         }
         var titleRows: [Int] = []
-        if let position = titleCandidates.firstIndex(where: { index in
+        if var position = titleCandidates.firstIndex(where: { index in
             let line = lines[index]
             let centered = abs(line.bounds.midX - size.width / 2) < size.width * 0.15
             let matchingHanAbstract = abstractIndex.map {
                 lines[$0].text.hasPrefix("摘") && abs(line.bounds.minX - lines[$0].bounds.minX) < 12
             } ?? false
-            return line.text.count > 8 && (centered || matchingHanAbstract)
+            guard line.text.count > 8, (centered || matchingHanAbstract), !hasPeer(index) else { return false }
+            // A centered chart title may follow a paragraph on the first
+            // page. Leave it in the flow for the figure boundary check.
+            if index >= 2, abstractIndex == nil {
+                let a = lines[index - 2], b = lines[index - 1]
+                if a.text.count >= 40, b.text.count >= 32, b.text.last == ".",
+                   abs(a.bounds.minX - b.bounds.minX) < 4,
+                   (0...bodyHeight * 0.65).contains(b.bounds.minY - a.bounds.maxY),
+                   line.bounds.minY - b.bounds.maxY > bodyHeight,
+                   looksLikeProse(a, lane: fullWidth) { return false }
+            }
+            return true
         }) {
+            // A short, centered kicker can turn the headline into names.
+            // Keep a full-width first line even if the next line is taller.
+            if position + 1 < titleCandidates.count {
+                let a = lines[titleCandidates[position]].bounds
+                let b = lines[titleCandidates[position + 1]].bounds
+                if a.minY < size.height * 0.08, a.width < b.width * 0.65, b.height > a.height * 1.8,
+                   abs(a.midX - b.midX) < size.width * 0.06, b.minY >= a.maxY,
+                   b.minY - a.maxY < b.height, !hasPeer(titleCandidates[position + 1]) {
+                    position += 1
+                }
+            }
             let first = titleCandidates[position]
             titleRows.append(first)
             for index in titleCandidates.dropFirst(position + 1) {
@@ -67,20 +102,50 @@ extension PageLayout {
                 let gap = next.bounds.minY - prior.bounds.maxY
                 let sameAlignment = abs(prior.bounds.minX - next.bounds.minX) < 8
                     || abs(prior.bounds.midX - next.bounds.midX) < size.width * 0.09
-                if gap < -2 || gap > max(8, bodyHeight * 1.2)
+                let authorMarkers = next.text.contains(",") && next.text.filter { "∗†‡*".contains($0) }.count >= 2
+                if authorMarkers || hasPeer(index) || gap < -max(2, prior.bounds.height * 0.2) || gap > max(8, bodyHeight * 1.2)
                     || !sameAlignment || abs(prior.bounds.height - next.bounds.height) > bodyHeight * 0.45 { break }
                 titleRows.append(index)
             }
+        }
+        // Some chapter openers stack the title beside the first paragraph.
+        // The drop cap in that paragraph can be taller than the title itself.
+        if titleRows.isEmpty, titleCandidates.count >= 2 {
+            for index in titleCandidates {
+                let box = lines[index].bounds
+                guard box.height > bodyHeight * 2, box.maxX < size.width * 0.5, !hasPeer(index) else { continue }
+                if let last = titleRows.last {
+                    let prior = lines[last].bounds
+                    guard abs(box.minX - prior.minX) < 6, abs(box.minY - prior.maxY) < bodyHeight * 0.5,
+                          abs(box.height - prior.height) < prior.height * 0.2 else { break }
+                }
+                titleRows.append(index)
+            }
+            if titleRows.count < 2 { titleRows.removeAll() }
         }
 
         var authorRows: [Int] = []
         var inlineAffiliations: [Int] = []
         var inlineCorrespondence: Int?
-        if let last = titleRows.last {
+        if let last = titleRows.last, !Self.isContentsHeading(lines[last].text) {
             let titleEnd = lines[last].bounds.maxY
-            let limit = abstractIndex.map { lines[$0].bounds.minY } ?? titleEnd + min(92, size.height * 0.15)
+            var limit = abstractIndex.map { lines[$0].bounds.minY } ?? titleEnd + min(92, size.height * 0.15)
+            // On a slide, title-case column labels can look like several
+            // authors. Stop the byline at a confirmed row of parallel titles.
+            if abstractIndex == nil, size.width > size.height {
+                let sample = top.map { lines[$0] }.filter { $0.bounds.minY > titleEnd + 2 }
+                if sample.count >= 6, !sample.contains(where: { matches(organization, $0.text) || $0.text.contains("@") }) {
+                    let flow = parallelColumns(in: sample, bands: [], objects: [], characters: nil)
+                    if let first = flow.headers.map(\.bounds.minY).min() { limit = min(limit, first) }
+                }
+            }
             for index in top where lines[index].bounds.minY > titleEnd + 2 && lines[index].bounds.maxY < limit {
                 let line = lines[index]
+                // A separated, left-aligned Roman section number can look
+                // like an author's initial. Preserve names such as I. Jones.
+                if line.bounds.minX < size.width * 0.25, line.bounds.minY - titleEnd > bodyHeight * 2,
+                   let prefix = line.text.range(of: #"^[IVXLCDM]{1,6}\.\s+(?=\p{Lu})"#, options: .regularExpression),
+                   PaperSectionKind.fromHeading(String(line.text[prefix.upperBound...])) != nil { break }
                 if !authorRows.isEmpty, matches(correspondenceLabel, line.text) {
                     inlineCorrespondence = index
                 } else if !authorRows.isEmpty,

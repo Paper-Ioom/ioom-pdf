@@ -19,6 +19,8 @@ public struct PaperAuthor: Encodable {
     public let noteMarkers: [String]?
     public let isCorresponding: Bool?
     public let email: String?
+    /// Printed contribution headings, in first appearance order, for grouped team bylines.
+    public internal(set) var contributionGroups: [String]? = nil
     public internal(set) var orcid: String? = nil
 }
 
@@ -148,8 +150,7 @@ extension PaperDocument {
         let metadata = pdfMetadata
         let parsed = try readArticlePages(options: options, metadata: metadata)
         var pages = parsed.map(\.page)
-        var front = parsed.first?.frontMatter
-        if pages.count > 1 { front = front?.continuingRoster(on: &pages[1]) }
+        let front = parsed.first?.frontMatter?.resolvingRoster(in: &pages)
         var article = assembleArticle(pages, front: front,
                                       sourceFileName: url.lastPathComponent, pdfMetadata: metadata)
         if let formulaOCR {

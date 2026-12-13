@@ -136,6 +136,8 @@ Call `parsePage(at:)` for a single page. Use a block's `region.pageIndex` and `r
 | `pages`, `ocrErrors` | Page dimensions, OCR status, reading bands, gutter positions, and per-page OCR errors. |
 | `formulas` | Optional LaTeX with display equation numbers, source positions, and inline UTF-16 ranges. |
 
+`frontMatter.byline.regions` records the printed byline across pages in reading order. For a collaboration, `frontMatter.authors` can include a team name followed by individuals in order of first appearance. Where the paper groups contributors by role, each person's optional `contributionGroups` lists the printed headings. Consult these groups to distinguish paper authors from project contributors. Markdown displays one combined list.
+
 The information pass runs locally. It groups compatible DOI and grant records and retains each printed occurrence. Conflicting DOI entries remain separate. Bibliography entries keep their original labels and source regions. Publication facts can come from a visible region, PDF Info, or embedded XMP. Differing values remain visible as separate facts.
 
 Optional fields appear when the engine has evidence for them. Page and block indices are zero-based. Bounds use PDF points from the top-left corner of the upright visible page. A rectangle is encoded as `[[x, y], [width, height]]`.

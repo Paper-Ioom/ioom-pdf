@@ -156,7 +156,7 @@ public final class PaperDocument {
         try readPage(at: index, options: options, margins: [], recognizeFront: false).page
     }
 
-    typealias ParsedPage = (page: PaperPage, frontMatter: PaperFrontMatter?)
+    typealias ParsedPage = (page: PaperPage, frontMatter: FrontMatterExtraction?)
 
     func readArticlePages(options: ParseOptions, metadata: PaperPDFMetadata?) throws -> [ParsedPage] {
         let margins = runningMatter()
@@ -248,9 +248,12 @@ public final class PaperDocument {
             let sidebar = !usedOCR
                 ? PublicationSidebar.extract(from: lines, size: geometry.size, characters: readCharacters) : nil
             if let sidebar { lines = sidebar.body }
+            if recognizeFront && !usedOCR {
+                Byline.repairBylineGlyphs(&lines, size: geometry.size, characters: readCharacters)
+            }
             let initial = recognizeFront ? PageLayout(lines: lines, size: geometry.size) : nil
             let front = initial?.recognizeFrontMatter(metadataTitle: frontMetadata.title, metadataAuthor: frontMetadata.author,
-                                                      scanned: usedOCR)
+                                                      scanned: usedOCR, characters: readCharacters)
             if let front {
                 lines.removeAll { line in
                     let center = CGPoint(x: line.bounds.midX, y: line.bounds.midY)
@@ -276,7 +279,7 @@ public final class PaperDocument {
                                    blocks: (sidebar?.blocks ?? []) + pageLayout.blocks,
                                    usedOCR: usedOCR, ocrError: ocrError,
                                    margins: pageMargins.isEmpty ? nil : pageMargins, readingBands: pageLayout.bands)
-            return (result, front?.front)
+            return (result, front)
         }
     }
 

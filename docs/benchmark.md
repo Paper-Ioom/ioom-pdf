@@ -1,19 +1,40 @@
 # Ioom PDF benchmarks
 
-The v0.1.9 measurements were collected on December 12, 2026 on an Apple M2 Pro with 12 CPU cores, 16 GB RAM and macOS 27.0.1. The CLI was built in release mode with Swift 6.4. Every timing includes process startup, parsing and file output. Setup, evaluation and downloads are outside the timed interval. RSS is reported in MiB (1,048,576 bytes).
+The v0.2 measurements were collected on December 13, 2026 on an Apple M2 Pro with 12 CPU cores, 16 GB RAM and macOS 27.0.1. The CLI was built in release mode with Swift 6.4. Every timing includes process startup, parsing and file output. Setup, evaluation and downloads are outside the timed interval. RSS is reported in MiB (1,048,576 bytes).
 
-[README results](../README.md#benchmarks) · [200 ODL pages](benchmarks/v0.1.9-odl.csv) · [67 paper and comparison runs](benchmarks/v0.1.9-runs.csv)
+[README results](../README.md#benchmarks) · [200 ODL pages](benchmarks/v0.2-odl.csv) · [67 paper and comparison runs](benchmarks/v0.2-runs.csv)
+
+## Paper regression
+
+The [input log](benchmarks/v0.2-papers.csv) lists the SHA-256 of each input, page count, OCR use, export status and scored fields. Each run used the same parser build. For each file we verified the input hash against the earlier round, ran JSON with `--jobs 1` and `--jobs 4` and checked for byte equality. Markdown used `--jobs 4 --figure-format pdf --dpi 108`. Scans used the recorded OCR language settings. All 154 files produced all three exports, with no reported OCR errors on 16 OCR pages. The separate 12-paper series below overlaps this corpus.
+
+| Round | Focus | PDFs | Pages | Ordered bylines | Author–affiliation links |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Scans, covers and duplicates | 20 | 320 | 14/14 | — |
+| 2 | Multilingual metadata and grants | 15 | 163 | 13/13 | — |
+| 3 | Long and multi-page bylines | 29 | 470 | 26/26 | — |
+| 4 | Affiliation tables and page breaks | 41 | 988 | 41/41 | 3,576/3,578 |
+| 5 | Mixed layouts and unmarked affiliations | 49 | 1,155 | 49/49 | 3,446/3,446 |
+
+This is a development regression suite. The five rounds have 128 original inputs and 26 controlled variants such as rasterizations, a removed cover, duplicated pages and shifted page breaks. These variants share content with their originals. Input counts therefore cannot be interpreted as independent papers. A blank CSV field or a dash above denotes an unscored item. The sample PDFs and annotation files are outside this repository.
+
+- **Rounds 1 and 2** checked metadata on 14 and 13 originals respectively. Titles and author lists matched on all 27 originals. Venue names matched 13/13 in each round. Round 1 recovered 8/8 labeled DOIs. Round 2 recovered 4/4 and left 9/9 DOI-free cases empty. We found 17/17 and 20/20 labeled grant IDs and 413/413 and 133/133 expected numbered reference labels. Label recovery does not establish whether every entry was segmented correctly. On the Numdam variant without its cover, the journal remained unset.
+- **Round 3** matched 29/29 titles and 342/342 individual author occurrences across 26 ordered lists. The other three papers use contribution groups. Checks against the recorded group rosters recovered 134/134, 201/201 and 391/391 names. They are excluded from the individual-list denominator.
+- **Round 4** included 29 originals and 12 controlled reflows. All 41 bylines matched in order (2,890 people). Three titles differed from the labels (`24-1540`, `joss-aff` and `plos-aff`). Two of 3,578 links failed strict address comparison because the same place name used a separate diacritic in one Euclid affiliation. We retained both mismatches.
+- **Round 5** matched 3,043 people in 49 ordered lists, 881 printed addresses and 3,446 distinct author–address pairs. Four inputs had multi-page bylines, ten had multi-page affiliations, 25 lacked superscripts and 14 had complex markers. These sets overlap. All 697 people and 537 addresses listed after their respective first pages matched. All 362 people with multiple known affiliations had complete links. Seven others had no reliable assignment and were left unlinked.
+
+**Scoring.** Each byline must match the full normalized name sequence. The checks use normalized letters and digits with case folding and recorded spelling or transliteration aliases where applicable. In rounds 4 and 5 we followed each author's `affiliationIndices` into the actual output addresses and compared the associated text to labeled entries. A printed marker alone cannot establish a match. Repeated references to the same address by the same author count once. One round 5 label repeated the same link three times, reducing 3,448 raw mentions to 3,446 unique pairs. No scores are extrapolated to unseen PDFs.
 
 ## ODL-Bench corpus
 
 We used the [ODL-Bench snapshot at 7af1d8f](https://github.com/opendataloader-project/opendataloader-bench/tree/7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109), which includes 200 single-page PDFs from [Upstage DP-Bench](https://huggingface.co/datasets/upstage/dp-bench) and reference Markdown. We inspected errors on this corpus and used them to tune layout, table and heading detection. The results describe the tested pages. An independent test set would be needed to measure generalization.
 
-The [upstream evaluator](https://github.com/opendataloader-project/opendataloader-bench/blob/7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109/src/evaluator.py) scored unedited CLI exports for v0.1.5 and v0.1.9 and the two [published OpenDataLoader prediction sets](https://github.com/opendataloader-project/opendataloader-bench/tree/7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109/prediction). All four runs had 200 predictions. Only Ioom's timings were measured here.
+The [upstream evaluator](https://github.com/opendataloader-project/opendataloader-bench/blob/7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109/src/evaluator.py) scored new v0.2 CLI exports, archived v0.1.9 exports and the two [published OpenDataLoader prediction sets](https://github.com/opendataloader-project/opendataloader-bench/tree/7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109/prediction). All four runs had 200 predictions. Only Ioom's timings were measured here.
 
 | Parser | Overall | NID | NID-S | TEDS | TEDS-S | MHS | MHS-S |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Ioom PDF v0.2** | 0.8792 | 0.8908 | 0.8819 | 0.7799 | 0.8431 | 0.8770 | 0.9458 |
 | Ioom PDF v0.1.9 | 0.8791 | 0.8907 | 0.8816 | 0.7799 | 0.8431 | 0.8768 | 0.9458 |
-| Ioom PDF v0.1.5 | 0.6884 | 0.8699 | 0.8528 | 0.2705 | 0.3036 | 0.3449 | 0.4441 |
 | OpenDataLoader PDF 2.2.1 | 0.8312 | 0.9023 | 0.9049 | 0.4887 | 0.5128 | 0.7395 | 0.8252 |
 | OpenDataLoader PDF 2.2.1 Hybrid | 0.9066 | 0.9337 | 0.9083 | 0.9276 | 0.9447 | 0.8208 | 0.8759 |
 
@@ -22,14 +43,21 @@ The [upstream evaluator](https://github.com/opendataloader-project/opendataloade
 - **Headings.** MHS compares heading hierarchy and content on 107 pages. MHS-S checks structure alone.
 - **Overall.** Each page receives the mean of its applicable NID, TEDS and MHS scores. The overall result is the mean of the 200 page scores. The supplementary metrics ending in `-S` are excluded. Scores range from zero to one, with higher values indicating closer matches.
 
-The [per-page CSV](benchmarks/v0.1.9-odl.csv) leaves inapplicable scores blank. The release check ran one warm-up on the first PDF, then started one process per file in filename order with default settings. The sum of elapsed times was 23.64 s. The median was 95 ms and the nearest-rank 95th percentile was 254 ms. Vision ran on two pages. Darwin `wait4` recorded a median peak RSS of 25.5 MiB and a maximum of 145.5 MiB.
+The [per-page CSV](benchmarks/v0.2-odl.csv) leaves inapplicable scores blank. Each pass used one warm-up on the first input, followed by all 200 PDFs in filename order with the default Markdown settings and a fresh CLI process per file. The second pass used the same binary after the paper tests. All 200 pairs of Markdown files matched byte for byte.
+
+| Pass | Total | Median | p95 | Median peak RSS | Max peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 78.56 s | 127 ms | 222 ms | 26.6 MiB | 146.7 MiB |
+| Repeat | 24.81 s | 109 ms | 188 ms | 26.6 MiB | 146.4 MiB |
+
+Vision ran on two pages. On the first pass, page `01030000000141` took 51.02 s. A process sample during the delay showed a wait inside Vision text recognition. The same page took 0.63 s on the repeat. Both totals include that page. RSS uses Darwin `wait4` and p95 uses nearest rank. [Previous v0.1.9 results](benchmarks/v0.1.9-odl.csv)
 
 ### Reproducing the scores
 
 Build the CLI from this tag. With the pinned ODL-Bench checkout in `$ODL` and its Python dependencies installed, run these commands from the Ioom PDF repository. Use a fresh output directory for each engine.
 
 ```sh
-predictions="$PWD/.build/odl-v0.1.9/prediction"
+predictions="$PWD/.build/odl-v0.2/prediction"
 mkdir -p "$predictions/ioom-pdf/markdown"
 for pdf in "$ODL"/pdfs/*.pdf; do
     name=$(basename "$pdf" .pdf)
@@ -43,27 +71,25 @@ Read `evaluation.json` in the engine directory. Keep the table markup, headings 
 
 ## Paper exports
 
-The `papers` rows in the [run log](benchmarks/v0.1.9-runs.csv) are the final parser measurements before the CLI version string was updated. Rebuilding with the new version string reproduced all 12 paper JSON files, the additional FedBAT LaTeX export and all 200 ODL Markdown files byte for byte.
-
-Each case ran once to warm caches, then 5–11 times in a fresh process, alternating with the preceding development build. The CSV includes only the release candidate measurements. The [README](../README.md#paper-exports-on-apple-silicon) reports median wall time and maximum CLI peak RSS from Darwin `wait4`. The formula worker and operating system OCR service run separately. Their memory is excluded, but the elapsed time includes waiting for them.
+The `papers` rows in the [run log](benchmarks/v0.2-runs.csv) cover 55 measured JSON exports. Each case ran once to warm caches and then 5–11 times in separate processes. The [README](../README.md#paper-exports-on-apple-silicon) reports median wall time and maximum CLI peak RSS from Darwin `wait4`. The separate OCR and LaTeX processes contribute to wall time. Their memory is excluded.
 
 - **FedBAT.** Use the 22-page [publisher PDF](https://proceedings.mlr.press/v235/li24ca.html) with `--no-ocr`. For the separate formula case, add `--latex` after installing the local worker.
 - **Other papers.** Use default JSON export for the two-page image-only Nash input, Kass et al.'s eight-page PLOS publication, Mask R-CNN, Attention Is All You Need and BERT. The input SHA-256 values are in the CSV.
-- **Consistency.** All 12 documents (117 pages) produced identical JSON with automatic concurrency and `--jobs 1`. The last fast-path change preserved Markdown and all 169 assets. Compared with the preceding development build, 10 of 12 paper JSON files were identical. In FedBAT and BERT the only differences were region, caption or gutter coordinates below 7 × 10⁻¹³ PDF points.
-- **FedBAT checks.** All three figure crops, six table bounds, one algorithm region and 82 display equation regions were unchanged. Table 1 retained 25 bold runs, 24 underlined runs, six spanning cells and two empty cells. Formula content matched for 420 inline and 82 display formulas. Four coordinate values on inline formula text regions changed by less than 4 × 10⁻¹³ points. These counts measure stability across builds. Formula correctness requires a separate labeled reference.
+- **Consistency.** Across 12 documents (117 pages), JSON exported with automatic concurrency matched `--jobs 1` byte for byte. All 12 Markdown exports succeeded. Repeated JSON runs for each of the seven timed configurations also matched byte for byte.
+- **Formulas.** The FedBAT LaTeX result contained 420 inline and 82 display formulas. No transcription accuracy score was assigned.
 
 ## Local parser comparison
 
-The `comparison` rows in the [run log](benchmarks/v0.1.9-runs.csv) are a separate comparison between the versioned v0.1.9 CLI and LiteParse 2.23.3. The tools ran on the same machine with the inputs and configuration below, alternating order after one warm-up each. Each tool ran three measured times per input. The benchmark used macOS `/usr/bin/time -l`, which reports elapsed seconds to two decimal places.
+The `comparison` rows in the [run log](benchmarks/v0.2-runs.csv) are a separate comparison between the v0.2 CLI and LiteParse 2.23.3. The tools ran on the same machine with the inputs and configuration below, alternating order after one warm-up each. Each tool ran three measured times per input. The benchmark used macOS `/usr/bin/time -l`, which reports elapsed seconds to two decimal places.
 
 | PDF | Parser | Wall time (s) | Peak RSS (MiB) |
 | --- | --- | --- | --- |
-| FedBAT | Ioom PDF v0.1.9 | 0.41 / 0.31 / 0.31 | 97.8 / 100.9 / 98.7 |
-| FedBAT | LiteParse | 0.31 / 0.31 / 0.32 | 93.9 / 99.0 / 97.3 |
-| PLOS scan | Ioom PDF v0.1.9 | 0.92 / 1.05 / 0.94 | 131.1 / 131.7 / 129.6 |
-| PLOS scan | LiteParse | 1.37 / 1.38 / 1.37 | 185.5 / 182.7 / 182.6 |
+| FedBAT | Ioom PDF v0.2 | 0.27 / 0.26 / 0.27 | 100.0 / 100.2 / 99.8 |
+| FedBAT | LiteParse 2.23.3 | 0.25 / 0.25 / 0.25 | 100.8 / 99.1 / 97.9 |
+| PLOS scan | Ioom PDF v0.2 | 1.04 / 1.05 / 1.01 | 127.6 / 124.8 / 128.2 |
+| PLOS scan | LiteParse 2.23.3 | 1.14 / 1.20 / 1.14 | 182.1 / 185.2 / 183.4 |
 
-Both tools had a median time of 0.31 s on FedBAT at this timer resolution. The longer paper series above was collected separately under different system load. The two JSON schemas contain different levels of detail.
+FedBAT medians were 0.27 s for Ioom PDF and 0.25 s for LiteParse. On the scan they were 1.04 s and 1.14 s. The seven-case series above ran separately. The two JSON schemas contain different levels of detail. [Previous v0.1.9 comparison](benchmarks/v0.1.9-runs.csv)
 
 The [quality checks](#quality-checks) gave Ioom 45/45 reading pairs and 12/12 numeric cells, with one edit in the OCR excerpt. LiteParse matched 34/45 pairs and made zero OCR edits. Its tested CLI output had no typed table cells for the selected table. A missing table score is shown as a dash.
 
@@ -128,7 +154,7 @@ The environment used Tesseract 5.5.3 with English data and `OMP_THREAD_LIMIT=4`.
 
 ## Quality checks
 
-Both the v0.1.9 comparison and the earlier four-parser run use the following checks.
+Both the v0.2 comparison and the earlier four-parser run use the following checks.
 
 - **Reading order.** Inspect FedBAT page 3 and record ten anchors in human reading order. Use `Preliminaries`, `FL involves`, `FedAvg`, `we employ SignSGD`, `Motivations and Objectives`, `The binarized updates`, `In light of this`, `3.2. Learnable Binarization`, `floor function`, and `It is worth noting`. Locate the first occurrence of each in the exported page text. Check all 45 ordered pairs and count a missing anchor as an incorrect pair.
 - **Table cells.** Check the six score columns of the `FedAvg` and `FedBAT` rows in the FMNIST group of FedBAT Table 1 on page 7. Compare the first decimal in each structured cell at its row and column position. The expected values are `92.5, 90.7, 88.9, 92.0, 90.5, 88.7` for FedAvg and `92.5, 90.8, 89.1, 91.8, 90.6, 89.0` for FedBAT. The LiteParse CLI JSON omitted table cells for this page, so its cell score is unavailable.

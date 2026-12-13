@@ -15,11 +15,12 @@
 <p align="center">
   <strong>A lightweight, on-device PDF engine for scholarly papers on macOS.</strong><br>
   Parse digital and scanned papers into structured JSON or Markdown.<br>
-  <a href="https://github.com/theorionaltas/ioom-pdf/tree/v0.1.9">v0.1.9</a> · <a href="#quick-start">Quick start</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#swift-integration">Swift integration</a>
+  <a href="https://github.com/theorionaltas/ioom-pdf/tree/v0.2">v0.2</a> · <a href="#quick-start">Quick start</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#swift-integration">Swift integration</a>
 </p>
 
 - **Native Swift core.** On supported pages, Core Graphics reads horizontal text, font metrics and image placements in one pass. This includes mixed fonts, mapped Greek symbols and small page-number overlays. If the encoding or layout is ambiguous, PDFKit reads the whole page. Vision runs locally on scans and can read titles from repeated bitmap charts.
 - **Paper structure.** Recover titles, authors, affiliations, abstracts, funding, sections, figures, tables, equations, pseudocode, and linked footnotes where the source supports them.
+- **New in v0.2.** Link authors to their printed addresses across columns and pages. Inspect article DOI and venue evidence, grant IDs, references and citation targets in JSON. [See the paper regression tests](#paper-regression).
 - **Source fidelity.** Export editable table cells and preserve detected spans, bold, and underlines. Show figure previews as SVG where supported, or request exact PDF crops.
 - **Optional LaTeX.** Recognize inline and displayed math locally, with original display numbers and source positions.
 
@@ -45,7 +46,7 @@ The CLI draws these overlays on the PDF. Numbers show reading order, colors iden
 Requires macOS 13 or later and Swift 5.9 or later.
 
 ```sh
-git clone --branch v0.1.9 https://github.com/theorionaltas/ioom-pdf.git
+git clone --branch v0.2 https://github.com/theorionaltas/ioom-pdf.git
 cd ioom-pdf
 swift build -c release
 .build/release/ioom-pdf paper.pdf
@@ -93,20 +94,34 @@ The engine samples page margins for recurring headers and footers, then reuses t
 
 ## Benchmarks
 
+### Paper regression
+
+All **154 inputs across 3,096 pages** exported to JSON and Markdown. The JSON files matched byte for byte with `--jobs 1` and `--jobs 4`. The five rounds include 26 controlled variants. We used these samples to develop the parser, so the results measure regression coverage on familiar layouts.
+
+| Round | Focus | PDFs | Pages | Ordered bylines | Author–affiliation links |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Scans, covers and duplicates | 20 | 320 | 14/14 | — |
+| 2 | Multilingual metadata and grants | 15 | 163 | 13/13 | — |
+| 3 | Long and multi-page bylines | 29 | 470 | 26/26 | — |
+| 4 | Affiliation tables and page breaks | 41 | 988 | 41/41 | 3,576/3,578 |
+| 5 | Mixed layouts and unmarked affiliations | 49 | 1,155 | 49/49 | 3,446/3,446 |
+
+A byline counts only when the entire normalized list matches in order. A link counts one person paired with one address. Denominators cover labeled items only. A dash means the field was unscored. Round 4 had two address spelling mismatches and 38 of 41 titles matched. In round 5, all 3,043 names and 881 affiliation entries matched, with seven people left unlinked for lack of evidence. [Scoring and limitations](docs/benchmark.md#paper-regression) · [Results per input](docs/benchmarks/v0.2-papers.csv)
+
 ### ODL-Bench
 
-Ioom PDF v0.1.9 exported Markdown for **200 of 200 PDFs**. The largest improvements since v0.1.5 were in table and heading recognition. We used these pages to refine the parser, so the scores measure progress on this corpus. Results on unseen layouts may differ.
+Two passes of v0.2 produced byte-identical Markdown for **200 of 200 PDFs**. Overall scores were close to v0.1.9. The pages also informed parser development.
 
 | Parser | Overall | Reading order (NID) | Tables (TEDS) | Headings (MHS) |
 | --- | ---: | ---: | ---: | ---: |
-| **Ioom PDF v0.1.9** | **0.8791** | 0.8907 | 0.7799 | **0.8768** |
-| Ioom PDF v0.1.5 | 0.6884 | 0.8699 | 0.2705 | 0.3449 |
+| **Ioom PDF v0.2** | 0.8792 | 0.8908 | 0.7799 | 0.8770 |
+| Ioom PDF v0.1.9 | 0.8791 | 0.8907 | 0.7799 | 0.8768 |
 | OpenDataLoader PDF 2.2.1 | 0.8312 | 0.9023 | 0.4887 | 0.7395 |
 | OpenDataLoader PDF 2.2.1 Hybrid | 0.9066 | 0.9337 | 0.9276 | 0.8208 |
 
 Higher scores are better. The same [ODL-Bench evaluator](https://github.com/opendataloader-project/opendataloader-bench/tree/7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109) scored Ioom's local exports and the published OpenDataLoader predictions. Reading order covers 200 pages, tables 42 and headings 107. The overall score averages the applicable metrics on each page, then averages across pages.
 
-On an Apple M2 Pro with 16 GB RAM, the v0.1.9 CLI exported all 200 files sequentially in **23.64 s**. Median time was **95 ms** per file and p95 was **254 ms**. Median peak RSS was **25.5 MiB** and the highest was **145.5 MiB**. [Per-page results](docs/benchmarks/v0.1.9-odl.csv) · [Scoring and test setup](docs/benchmark.md#odl-bench-corpus)
+On an Apple M2 Pro with 16 GB RAM, the two sequential runs took **78.56 s** and **24.81 s**. Median time per PDF was 127 ms and 109 ms, respectively. One scanned page took 51.02 s on the first pass and 0.63 s on the second. Both timings are included. [Per-page results](docs/benchmarks/v0.2-odl.csv) · [Scoring and test setup](docs/benchmark.md#odl-bench-corpus)
 
 ### Paper exports on Apple Silicon
 
@@ -114,15 +129,15 @@ The table shows local JSON exports on the same Mac. Each run starts a fresh proc
 
 | Paper | Pages | Runs | Time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| FedBAT | 22 | 11 | 0.389 s | 103.0 MiB |
-| FedBAT with LaTeX | 22 | 5 | 1.347 s | 101.3 MiB |
-| Nash, image-only scan | 2 | 11 | 1.019 s | 117.2 MiB |
-| PLOS, *Effective Statistical Practice* | 8 | 5 | 0.111 s | 37.6 MiB |
-| Mask R-CNN | 9 | 7 | 0.289 s | 72.9 MiB |
-| Attention Is All You Need | 11 | 7 | 0.142 s | 50.0 MiB |
-| BERT | 16 | 9 | 0.207 s | 66.7 MiB |
+| FedBAT | 22 | 11 | 0.275 s | 102.1 MiB |
+| FedBAT with LaTeX | 22 | 5 | 1.151 s | 102.8 MiB |
+| Nash, image-only scan | 2 | 11 | 1.038 s | 118.3 MiB |
+| PLOS, *Effective Statistical Practice* | 8 | 5 | 0.129 s | 39.7 MiB |
+| Mask R-CNN | 9 | 7 | 0.282 s | 74.7 MiB |
+| Attention Is All You Need | 11 | 7 | 0.144 s | 51.2 MiB |
+| BERT | 16 | 9 | 0.191 s | 67.7 MiB |
 
-Across 12 PDFs (117 pages), automatic and single-reader parsing produced byte-identical JSON. On FedBAT, the LaTeX export contained 420 inline and 82 display formulas. The regression checks verify formula content, display numbers, figure crops and table formatting. [Test details and raw runs](docs/benchmark.md#paper-exports)
+Across 12 PDFs (117 pages), automatic and single-reader parsing produced byte-identical JSON. FedBAT's LaTeX export contained 420 inline and 82 display formulas. These counts describe coverage. We did not grade the transcriptions. [Test details and raw runs](docs/benchmark.md#paper-exports)
 
 ### LiteParse comparison
 
@@ -130,19 +145,19 @@ In a separate three-run comparison, both tools exported JSON from the same PDFs.
 
 | Parser | FedBAT time | Peak RSS | PLOS scan time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| Ioom PDF v0.1.9 | 0.31 s | 100.9 MiB | 0.94 s | 131.7 MiB |
-| [LiteParse](https://github.com/run-llama/liteparse) 2.23.3 | 0.31 s | 99.0 MiB | 1.37 s | 185.5 MiB |
+| Ioom PDF v0.2 | 0.27 s | 100.2 MiB | 1.04 s | 128.2 MiB |
+| [LiteParse](https://github.com/run-llama/liteparse) 2.23.3 | 0.25 s | 100.8 MiB | 1.14 s | 185.2 MiB |
 
 | Parser | Reading order pairs | FedBAT Table 1 cells | Scan character error ↓ |
 | --- | ---: | ---: | ---: |
-| Ioom PDF v0.1.9 | 45/45 | 12/12 | 0.05% |
+| Ioom PDF v0.2 | 45/45 | 12/12 | 0.05% |
 | LiteParse 2.23.3 | 34/45 | — | 0.00% |
 
 These spot checks cover ten reading anchors, twelve numeric cells and 1,987 normalized characters. LiteParse's tested output omitted typed table cells, so that check is unavailable. [Methods, raw runs and earlier PyMuPDF4LLM and Docling comparisons](docs/benchmark.md#local-parser-comparison)
 
 ## Swift integration
 
-Add the repository as a Swift package in Xcode and link your app to the `IoomPDF` product. Choose version `0.1.9` to match the release tested above.
+Add the repository as a Swift package in Xcode and link your app to the `IoomPDF` product. To pin the release in Package.swift, use `.package(url: "https://github.com/theorionaltas/ioom-pdf.git", revision: "v0.2")`.
 
 ```swift
 import Foundation

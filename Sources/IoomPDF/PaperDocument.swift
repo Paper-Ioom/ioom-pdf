@@ -156,7 +156,7 @@ public final class PaperDocument {
         try readPage(at: index, options: options, margins: [], recognizeFront: false).page
     }
 
-    typealias ParsedPage = (page: PaperPage, frontMatter: FrontMatterExtraction?)
+    typealias ParsedPage = (page: PaperPage, frontMatter: FrontMatterExtraction?, lines: [TextLine])
 
     func readArticlePages(options: ParseOptions, metadata: PaperPDFMetadata?) throws -> [ParsedPage] {
         let margins = runningMatter()
@@ -202,6 +202,7 @@ public final class PaperDocument {
             }
             let geometry = try PageGeometry(page: page, index: index)
             var lines = nativeLines(page, geometry: geometry)
+            if recognizeFront, let reference = page.pageRef { PrintedLigatures.repair(&lines, on: reference) }
             lines = PageLayout.recoverSpanningFragment(in: lines, size: geometry.size) {
                 guard let data = try? pdfRegion(page: index, bounds: geometry.bounds),
                       let redrawn = PDFDocument(data: data), let native = redrawn.page(at: 0),
@@ -224,7 +225,7 @@ public final class PaperDocument {
                     if options.detectVisuals {
                         let preview = PaperBlock(.scannedPage, bounds: geometry.bounds)
                         return (PaperPage(index: index, size: geometry.size, blocks: [preview],
-                                          usedOCR: false, ocrError: ocrError, margins: nil, readingBands: []), nil)
+                                          usedOCR: false, ocrError: ocrError, margins: nil, readingBands: []), nil, [])
                     }
                 }
             }
@@ -248,7 +249,7 @@ public final class PaperDocument {
             let sidebar = !usedOCR
                 ? PublicationSidebar.extract(from: lines, size: geometry.size, characters: readCharacters) : nil
             if let sidebar { lines = sidebar.body }
-            if recognizeFront && !usedOCR {
+            if !usedOCR && recognizeFront {
                 Byline.repairBylineGlyphs(&lines, size: geometry.size, characters: readCharacters)
             }
             let initial = recognizeFront ? PageLayout(lines: lines, size: geometry.size) : nil
@@ -279,7 +280,19 @@ public final class PaperDocument {
                                    blocks: (sidebar?.blocks ?? []) + pageLayout.blocks,
                                    usedOCR: usedOCR, ocrError: ocrError,
                                    margins: pageMargins.isEmpty ? nil : pageMargins, readingBands: pageLayout.bands)
-            return (result, front)
+            // Keep native rows until article assembly. By then layout blocks can
+            // have absorbed a numbered address into a heading or a footnote.
+            // Repair detached glyphs in a separate copy. Altering the main
+            // layout here can change reading order and reference numbering.
+            var evidence = usedOCR ? [] : initial?.lines ?? layout.lines
+            if !recognizeFront, evidence.contains(where: { $0.text.count == 1 && "ˇ¨´˜ˆ¸˘".contains($0.text) }),
+               evidence.contains(where: { $0.text.first?.isNumber == true && isAuthorAffiliation($0.text) }) {
+                Byline.repairBylineGlyphs(&evidence, size: geometry.size, firstPage: false, characters: readCharacters)
+            }
+            if !recognizeFront, !usedOCR, let reference = page.pageRef {
+                PrintedLigatures.repair(&evidence, on: reference)
+            }
+            return (result, front, evidence)
         }
     }
 

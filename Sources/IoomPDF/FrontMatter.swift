@@ -23,7 +23,7 @@ private let bilingualName = try! NSRegularExpression(
     pattern: #"^(\p{Han}{2,5})\s+(\p{Lu}[\p{L}’-]+(?:\s+\p{Lu}[\p{L}.’-]+){1,3})([∗*†‡]?)$"#
 )
 private let romanSuffix = InformationText.pattern(#",\s+(?:Jr|Sr)\.?$"#)
-private let leadingNote = try! NSRegularExpression(pattern: #"(?<=\p{L})\s*([*∗†‡])\s*([1-9]\d?)(?=\s+\p{Lu}|$)"#)
+private let leadingNote = try! NSRegularExpression(pattern: #"(?<=\p{L})\s*([*∗†‡])\s*,?\s*([1-9]\d?(?:\s*,\s*\d{1,3})*)(?=\s+\p{Lu}|$)"#)
 private let markedHanAuthor = try! NSRegularExpression(
     pattern: #"^((?:\p{Han}\s*){2,6})([1-9]\d?(?:\s*[,，]\s*[1-9]\d?)*)\s*([*∗†‡§]*)(?:\s*[,，・]\s*|$)"#
 )
@@ -46,9 +46,9 @@ private let organization = try! NSRegularExpression(
 // Vision can read a small author ID badge as a registered trademark symbol.
 private let scannedAuthorBadge = InformationText.pattern(#"(?<=\p{L})\s*®(?=\s*[1-9]\d?(?:\s*[,，*∗†‡§]|$))"#)
 private let listedAffiliation = InformationText.pattern(#"(?:^|,\s*)([1-9]\d?)\s+(?=\p{Lu})"#)
-private let nameSeparators = InformationText.pattern(#"[,，](?!\s*(?:\d|(?:Jr|Sr)\.?(?=$|,|\s+and\b)))|[;；·&]|\band\b|(?<=[∗*†‡§Φι])\s+(?=\p{Lu})"#)
+private let nameSeparators = InformationText.pattern(#"[,，](?!\s*(?:\d|(?:Jr|Sr)\.?(?=$|,|\s+and\b)))|[;；·&]|\band\b|(?<=[∗*†‡§⋆¶Φι])\s+(?=\p{Lu})"#)
 private let authorSuffix = try! NSRegularExpression(
-    pattern: #"(?:(\d{1,2}(?:\s*[,，]\s*\d{1,2})*)\s*)?([∗*†‡§Φι](?:\s*[∗*†‡§Φι])*)?$"#
+    pattern: #"(?:(\d{1,2}(?:\s*[,，]\s*\d{1,2})*)\s*)?([∗*†‡§⋆¶Φι](?:\s*[∗*†‡§⋆¶Φι])*)?$"#
 )
 private let continuationSurname = try! NSRegularExpression(pattern: #"^\p{Lu}[\p{L}\p{M}’'-]+\d{1,2}(?=[,，∗*†‡§]|$)"#)
 private let groupAuthor = InformationText.pattern(#"^([\p{L}\d][\p{L}\d .’'-]+\b(?:Team|Consortium|Collaboration))\s*,\s*[^,]+@[^,]+$"#)
@@ -141,7 +141,7 @@ extension PageLayout {
         if let last = titleRows.last {
             let titleEnd = lines[last].bounds.maxY
             let limit = abstractIndex.map { lines[$0].bounds.minY } ?? titleEnd + min(132, size.height * 0.20)
-            if byline.authors.isEmpty {
+            if byline.authors.isEmpty && collaboration == nil {
                 byline = recognizeByline(below: titleEnd, above: limit, scanned: scanned)
             } else if tryIndependent && !byline.authors.contains(where: { $0.email != nil }) {
                 // An aligned subset can miss a short, centered final line. Prefer
@@ -656,7 +656,7 @@ private func authorsWithoutORCID(_ raw: String) -> [PaperAuthor] {
 
     let reordered = leadingNote.stringByReplacingMatches(in: text, range: fullRange(text), withTemplate: "$2$1")
     let separated = nameSeparators.stringByReplacingMatches(in: reordered, range: fullRange(reordered), withTemplate: ";")
-    let markersOnly = CharacterSet(charactersIn: "0123456789,， ∗*†‡§Φι✉︎️")
+    let markersOnly = CharacterSet(charactersIn: "0123456789,， ∗*†‡§⋆¶Φι✉︎️")
     let names = separated.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { !$0.isEmpty && !$0.unicodeScalars.allSatisfy(markersOnly.contains) }
     let parsed = names.compactMap { piece -> PaperAuthor? in

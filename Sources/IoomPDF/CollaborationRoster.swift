@@ -13,6 +13,7 @@ struct CollaborationRoster {
     )
     private static let role = InformationText.pattern(#"^\(.{0,50}(?:Authors|Contributors)\)$"#)
     private let team: String
+    private var atEnd = false
     private let grouped: Bool
     private let height: CGFloat
     let byline: Byline
@@ -24,7 +25,18 @@ struct CollaborationRoster {
             guard let match = InformationText.matches(label, in: first.text).first,
                   let name = InformationText.capture(match, 1, in: first.text) else { continue }
             let grouped = !InformationText.matches(contributorHeading, in: lines[i + 1].text).isEmpty
-            if !grouped && !first.text.contains(where: \.isNumber) { continue }
+            if !grouped && !first.text.contains(where: \.isNumber) {
+                // Do not search the bibliography for names unless the paper
+                // explicitly points to an end-matter list under this team.
+                let cue = lines[i + 1].text.lowercased()
+                if cue.contains("end"), cue.contains("list of authors") {
+                    let author = PaperAuthor(name: name, affiliationMarkers: nil, noteMarkers: nil,
+                                             isCorresponding: nil, email: nil)
+                    return Self(team: name, atEnd: true, grouped: false, height: first.bounds.height,
+                                byline: Byline(authors: [author], rows: [first]))
+                }
+                continue
+            }
             let height = lines[i + (grouped ? 2 : 1)].bounds.height
             let rows = collect(lines.dropFirst(i + 1), grouped: grouped, height: height)
             guard rows.count >= 2 else { continue }
@@ -32,6 +44,21 @@ struct CollaborationRoster {
             let roster = Self(team: name, grouped: grouped, height: height,
                               byline: Byline(authors: [team], rows: [first] + rows))
             if roster.people(in: roster.byline.rows).count >= 5 { return roster }
+        }
+        // Some large rosters have no collective author. Require multiple
+        // dense numbered rows continuing down most of the first page.
+        if let i = lines.indices.first(where: {
+            let line = lines[$0]
+            return line.bounds.minY < layout.size.height * 0.32 && line.text.contains(",")
+                && line.text.first?.isUppercase == true && line.text.filter(\.isNumber).count >= 4
+                && Byline.numbered(line.text, recovering: true).count >= 3
+        }) {
+            let height = lines[i].bounds.height
+            let rows = collect(lines[i...], grouped: false, height: height)
+            if rows.count >= 8, let end = rows.last, end.bounds.maxY > layout.size.height * 0.7,
+               Byline.numbered(Byline.joined(rows), recovering: true).count >= 30 {
+                return Self(team: "", grouped: false, height: height, byline: Byline(rows: rows))
+            }
         }
         return nil
     }
@@ -41,8 +68,20 @@ struct CollaborationRoster {
         for i in input.indices {
             let row = input[i]
             let text = row.text
-            if row.bounds.height > height * 3 { continue } // vertical margin stamp
+            if row.bounds.height > height * 3 { continue }
+            if text.hasPrefix("Article number, page") { break }
+            if !grouped, let prior = result.last, abs(prior.bounds.midY - row.bounds.midY) < height * 0.33 {
+                result.append(row)
+                continue
+            }
+            if !grouped, i + 1 < input.endIndex, abs(input[i + 1].bounds.midY - row.bounds.midY) < height * 0.33,
+               input[i + 1].text.contains(",") {
+                result.append(row)
+                continue
+            } // vertical margin stamp
             if !InformationText.matches(end, in: text).isEmpty { break }
+            if !grouped, text.first?.isNumber == true,
+               text.range(of: #"^\d+\s+\p{Lu}\p{Ll}{2,}"#, options: .regularExpression) != nil { break }
             if isRosterEnd(text) {
                 // A role can also be a section name. Require another dense line
                 // of people immediately below it before crossing the heading.
@@ -69,20 +108,41 @@ struct CollaborationRoster {
         return result
     }
 
-    func resolve(_ front: PaperFrontMatter, pages: inout [PaperPage]) -> PaperFrontMatter {
+    func resolve(_ front: PaperFrontMatter, pages: inout [PaperPage], lines: [[TextLine]]) -> PaperFrontMatter {
         guard let first = front.byline else { return front }
         var rows = byline.rows
         var regions = first.regions
-        for i in pages.indices.dropFirst() {
+        var next = 1
+        var rowHeight = height
+        if atEnd {
+            for i in lines.indices.dropFirst().reversed() {
+                let header = team.lowercased()
+                guard let pos = lines[i].firstIndex(where: { $0.text.lowercased().hasPrefix(header) }),
+                      pos + 1 < lines[i].count else { continue }
+                let start = lines[i][pos + 1]
+                let block = Self.collect(lines[i].dropFirst(pos + 1), grouped: false, height: start.bounds.height)
+                guard block.count >= 2, people(in: block).count >= 5 else { continue }
+                rowHeight = start.bounds.height
+                rows += block
+                regions += block.map { PaperRegion(pageIndex: i, bounds: $0.bounds) }
+                pages[i].removeRosterRows([lines[i][pos]] + block)
+                next = i + 1
+                break
+            }
+            if next == 1 { return front }
+        }
+        for i in pages.indices.dropFirst(next) {
             let page = pages[i]
-            let input = page.rosterLines(includingHeadings: grouped).drop(while: {
+            let source = !grouped && lines.indices.contains(i) ? lines[i] : page.rosterLines(includingHeadings: grouped)
+            let input = source.drop(while: {
                 $0.bounds.maxY < page.size.height * 0.11 && !$0.text.contains(",")
                     && (($0.text.count < 22 && $0.bounds.height < height) || $0.text.localizedCaseInsensitiveContains(team))
             })
             guard let start = input.first, start.bounds.minY < page.size.height * 0.2,
-                  abs(start.bounds.height - height) < height * 0.4 else { break }
-            let block = Self.collect(input, grouped: grouped, height: height)
-            guard block.count >= 2, block.prefix(4).filter({ $0.text.contains(",") }).count >= 2,
+                  abs(start.bounds.height - rowHeight) < rowHeight * 0.4 else { break }
+            let block = Self.collect(input, grouped: grouped, height: rowHeight)
+            let tail = !grouped && block.count == 1 && rows.last.map { $0.bounds.maxY > page.size.height * 0.7 } == true
+            guard !block.isEmpty, block.prefix(4).filter({ $0.text.contains(",") }).count >= (tail ? 1 : 2),
                   people(in: block).count >= 3 else { break }
             rows += block
             regions += block.map { PaperRegion(pageIndex: page.index, bounds: $0.bounds) }
@@ -100,7 +160,7 @@ struct CollaborationRoster {
         var pending: [TextLine] = []
         func append(_ author: PaperAuthor, group: String?) {
             let key = author.name.lowercased().filter { !$0.isWhitespace }
-            if let index = indices[key] {
+            if grouped, let index = indices[key] {
                 if let group, result[index].contributionGroups?.contains(group) != true {
                     result[index].contributionGroups = (result[index].contributionGroups ?? []) + [group]
                 }
@@ -130,13 +190,31 @@ struct CollaborationRoster {
             pending.removeAll(keepingCapacity: true)
         }
 
-        // Superscripts sometimes have a lower y coordinate than the name to
-        // their left. Put overlapping fragments back into reading order.
+        func finishNumbered() {
+            // Overlapping TeX accents may put the suffix before the prefix
+            // in PDF stream order. Reorder only within a physical line.
+            var ordered: [TextLine] = []
+            var row: [TextLine] = []
+            for part in pending {
+                if let first = row.first, abs(part.bounds.midY - first.bounds.midY) >= first.bounds.height * 0.33 {
+                    ordered += row.sorted { $0.bounds.minX < $1.bounds.minX }
+                    row = []
+                }
+                row.append(part)
+            }
+            ordered += row.sorted { $0.bounds.minX < $1.bounds.minX }
+            let raw = Byline.joined(ordered)
+            var text = raw
+            if !team.isEmpty && text.hasPrefix(team) {
+                text = String(text.dropFirst(team.count)).trimmingCharacters(
+                    in: CharacterSet(charactersIn: " ,:⋆*∗†‡"))
+            }
+            for author in Byline.numbered(text, recovering: true) { append(author, group: nil) }
+            pending.removeAll(keepingCapacity: true)
+        }
+
         var groupStart = 0
-        var i = 0
-        while i < rows.count {
-            let row = rows[i]
-            i += 1
+        for row in rows {
             if grouped {
                 if row.text.hasPrefix(team) { continue }
                 if !row.text.contains(","), row.bounds.height > height * 1.05, row.text.count <= 45 {
@@ -146,22 +224,15 @@ struct CollaborationRoster {
                 continue
             }
             if !InformationText.matches(Self.role, in: row.text).isEmpty {
+                finishNumbered()
                 let name = String(row.text.dropFirst().dropLast())
                 for j in groupStart..<result.count { result[j].contributionGroups = [name] }
                 groupStart = result.count
                 continue
             }
-            var pieces = [row]
-            while i < rows.count && abs(rows[i].bounds.midY - row.bounds.midY) < height * 0.45 {
-                pieces.append(rows[i])
-                i += 1
-            }
-            let raw = Byline.joined(pieces.sorted { $0.bounds.minX < $1.bounds.minX })
-            let text = Self.label.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw),
-                                                           withTemplate: "")
-            for author in Byline.numbered(text) { append(author, group: nil) }
+            if row.text != "et al." { pending.append(row) }
         }
-        if grouped { finishGroup() }
+        if grouped { finishGroup() } else { finishNumbered() }
         return result
     }
 }

@@ -5,6 +5,8 @@ struct TextLine {
     let text: String
     let bounds: CGRect
     let endsInSoftHyphen: Bool
+    /// Original text when the evidence copy contains a repaired accent or ligature.
+    var printedSource: String?
 
     init?(text: String, bounds: CGRect, endsInSoftHyphen: Bool = false) {
         let normalized = text
@@ -550,7 +552,10 @@ struct PageLayout {
                         && (last.text.last == "′" || last.text.last == "ˆ"
                             || (gap < 0 && line.text.prefix(4).contains(where: { "+−′".contains($0) })))
                     let divider = touchesInline ? "" : " "
-                    if !acrossGutter, gap <= maxGap, gap >= minGap || inlineAttachment,
+                    // A rotated margin stamp may cross an entire line of names.
+                    if !acrossGutter,
+                       joinInlineSymbols || max(last.bounds.height, line.bounds.height) < 5 * min(last.bounds.height, line.bounds.height),
+                       gap <= maxGap, gap >= minGap || inlineAttachment,
                        let merged = TextLine(text: last.text + divider + line.text,
                                              bounds: last.bounds.union(line.bounds),
                                              endsInSoftHyphen: line.endsInSoftHyphen) {

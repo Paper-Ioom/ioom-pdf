@@ -15,8 +15,10 @@ public struct PaperText: Encodable {
 
 public struct PaperAuthor: Encodable {
     public let name: String
-    public let affiliationMarkers: [String]?
-    public let noteMarkers: [String]?
+    public internal(set) var affiliationMarkers: [String]?
+    /// Zero-based references to frontMatter.affiliations, including unnumbered groups.
+    public internal(set) var affiliationIndices: [Int]? = nil
+    public internal(set) var noteMarkers: [String]?
     public let isCorresponding: Bool?
     public let email: String?
     /// Printed contribution headings, in first appearance order, for grouped team bylines.
@@ -33,8 +35,8 @@ public struct PaperFrontMatter: Encodable {
     public let title: PaperText?
     public internal(set) var doi: PaperText?
     public let byline: PaperText?
-    public let authors: [PaperAuthor]?
-    public let affiliations: [PaperAffiliation]?
+    public internal(set) var authors: [PaperAuthor]?
+    public internal(set) var affiliations: [PaperAffiliation]?
     public let authorNotes: PaperText?
     public let correspondence: PaperText?
     public let publication: PaperText?
@@ -150,7 +152,10 @@ extension PaperDocument {
         let metadata = pdfMetadata
         let parsed = try readArticlePages(options: options, metadata: metadata)
         var pages = parsed.map(\.page)
-        let front = parsed.first?.frontMatter?.resolvingRoster(in: &pages)
+        let rows = parsed.map(\.lines)
+        var front = parsed.first?.frontMatter?.resolvingRoster(in: &pages, lines: rows)
+        front?.separateRunOnNames(in: rows)
+        front?.resolveAffiliations(lines: rows, pages: &pages)
         var article = assembleArticle(pages, front: front,
                                       sourceFileName: url.lastPathComponent, pdfMetadata: metadata)
         if let formulaOCR {

@@ -7,9 +7,9 @@ struct Byline {
     var rows: [TextLine] = []
 
     private static let overprint = InformationText.pattern(#"(\p{Han})\1"#)
-    private static let brokenAddress = InformationText.pattern(#"(?<=\d)\s+\S+\s+\S+@\S+$"#)
+    private static let brokenAddress = InformationText.pattern(#"(?<=[\d*∗†‡])\s+\S+\s+\S+@\S+$"#)
     private static let affiliationNumbers = InformationText.pattern(
-        #"([*∗†‡]?)\s*([1-9]\d{0,2}(?:\s*,\s*[1-9]\d{0,2})*)\s*(?:,\s*)?([*∗†‡✉]*)"#
+        #"([*∗†‡⋆],?)?\s*([1-9]\d{0,2}(?:\s*,\s*[1-9]\d{0,2})*)\s*(?:,\s*)?([*∗†‡✉¶⋆]*)"#
     )
     private static let person = try! NSRegularExpression(
         pattern: #"^\p{Lu}[\p{L}\p{M}.’'\-]*(?:\s+(?:\p{Lu}[\p{L}\p{M}.’'\-]*|de|del|da|van|von|der|den|du|la|le|al|di|e)){1,7}$"#
@@ -18,20 +18,21 @@ struct Byline {
 
     /// Simulated bold can leave multiple copies within one CJK cell. Use
     /// the physical width of each run to retain real repeated characters.
-    static func repairBylineGlyphs(_ lines: inout [TextLine], size: CGSize,
+    static func repairBylineGlyphs(_ lines: inout [TextLine], size: CGSize, firstPage: Bool = true,
                                     characters: (CGRect) -> [SpatialCharacter]) {
         var accents = IndexSet()
-        let hasContributorList = lines.contains { $0.text.lowercased().hasSuffix("contributors") }
         for i in lines.indices {
             let row = lines[i]
-            if hasContributorList, row.text.count == 1, "ˇ¨´˜ˆ¸".contains(row.text),
-               let target = lines.indices.first(where: { $0 != i && lines[$0].text.contains(",") && lines[$0].bounds.contains(row.bounds.center) }),
+            if row.text.count == 1, "ˇ¨´˜ˆ¸˘".contains(row.text),
+               let target = lines.indices.first(where: { $0 != i && (lines[$0].text.contains(",") || lines[$0].text.contains("@")) && lines[$0].bounds.contains(row.bounds.center) }),
                let repaired = attachAccent(row, to: lines[target], characters: characters) {
+                let original = lines[target].printedSource ?? lines[target].text
                 lines[target] = repaired
+                lines[target].printedSource = original
                 accents.insert(i)
                 continue
             }
-            guard row.bounds.minY < size.height * 0.35,
+            guard firstPage, row.bounds.minY < size.height * 0.35,
                   InformationText.matches(overprint, in: row.text).count >= 2,
                   row.text.unicodeScalars.allSatisfy({ $0.isHanIdeograph || " ，、".unicodeScalars.contains($0) })
             else { continue }
@@ -76,7 +77,7 @@ struct Byline {
     }
 
     static func emailAuthor(_ line: TextLine) -> PaperAuthor? {
-        let text = line.text
+        let text = normalizedAccents(line.text)
         guard text.contains("@") else { return nil }
         if let author = authorNames(text).first, author.email != nil { return author }
         // A missing glyph can split the local part. Keep the numbered name
@@ -91,6 +92,7 @@ struct Byline {
         var result = ""
         for row in rows {
             if result.hasSuffix("-"), row.text.first?.isLowercase == true { result.removeLast() }
+            else if let last = result.last, "´¨ˇ˜ˆ¸˘\u{60}".contains(last) { }
             else if !result.isEmpty && !result.hasSuffix("-") { result += " " }
             result += row.text
         }
@@ -102,7 +104,7 @@ struct Byline {
         var result = ""
         var accent: Character?
         let marks: [Character: Character] = ["´": "\u{301}", "¨": "\u{308}", "\u{60}": "\u{300}",
-                                             "˜": "\u{303}", "ˇ": "\u{30c}", "¸": "\u{327}", "ˆ": "\u{302}"]
+                                             "˜": "\u{303}", "ˇ": "\u{30c}", "¸": "\u{327}", "ˆ": "\u{302}", "˘": "\u{306}"]
         for c in text {
             if let mark = accent {
                 result.append(c == "ı" ? "i" : c)
@@ -117,7 +119,7 @@ struct Byline {
 
     /// Consume whole names between affiliation markers, including optional
     /// equal-contribution symbols on either side of the superscript.
-    static func numbered(_ text: String) -> [PaperAuthor] {
+    static func numbered(_ text: String, recovering: Bool = false) -> [PaperAuthor] {
         var authors: [PaperAuthor] = []
         var start = text.startIndex
         for match in InformationText.matches(affiliationNumbers, in: text) {
@@ -125,7 +127,26 @@ struct Byline {
                   let number = InformationText.capture(match, 2, in: text) else { return [] }
             var name = String(text[start..<range.lowerBound]).trimmingCharacters(in: separators)
             if name.lowercased().hasPrefix("and ") { name = String(name.dropFirst(4)) }
-            guard named(name) else { return [] }
+            if !named(name) {
+                // In a verified long roster a damaged entry should not discard
+                // the other people. An institution or sentence remains invalid.
+                if !recovering { return [] }
+                if !name.contains(" ") {
+                    name = name.replacingOccurrences(of: #"(?<!Mc)(?<=[\p{Ll}.])(?=\p{Lu})"#,
+                                                     with: " ", options: .regularExpression)
+                }
+                let latin = name.components(separatedBy: " (").first ?? name
+                let words = latin.split(separator: " ")
+                let plausible = words.count <= 8 && words.contains { $0.first?.isUppercase == true }
+                    && !isAuthorAffiliation(name) && words.allSatisfy { word in
+                        word.allSatisfy { $0.isLetter || ".’'‐-".contains($0) }
+                            && (word.first?.isUppercase == true || word.count <= 4 || word.hasPrefix("d’") || word.hasPrefix("d\u{27}"))
+                    }
+                guard named(name) || plausible else {
+                    start = range.upperBound
+                    continue
+                }
+            }
             let markers = number.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             let notes = [1, 3].compactMap { InformationText.capture(match, $0, in: text) }.joined()
             authors.append(PaperAuthor(name: name, affiliationMarkers: markers,
@@ -133,7 +154,7 @@ struct Byline {
                                        isCorresponding: notes.contains("✉") ? true : nil, email: nil))
             start = range.upperBound
         }
-        return text[start...].trimmingCharacters(in: separators).isEmpty ? authors : []
+        return recovering || text[start...].trimmingCharacters(in: separators).isEmpty ? authors : []
     }
 }
 
@@ -148,7 +169,7 @@ extension PageLayout {
             if line.bounds.height > size.height * 0.1 { continue }
             let gap = next.bounds.minY - line.bounds.maxY
             guard result.count < 5, line.text.count >= 4, !line.text.contains("@"),
-                  line.bounds.height >= bodyHeight * 0.97, line.bounds.minY < size.height * 0.36,
+                  line.bounds.height >= min(bodyHeight * 0.97, first.bounds.height * 1.25), line.bounds.minY < size.height * 0.36,
                   abs(line.bounds.midX - size.width / 2) < size.width * 0.11,
                   gap > -line.bounds.height * 0.25, gap < bodyHeight * (result.isEmpty ? 5 : 2),
                   result.isEmpty || abs(line.bounds.height - next.bounds.height) < bodyHeight * 0.6,
@@ -165,17 +186,52 @@ extension PageLayout {
         if let names = bilingualRows(in: head) { return names }
         if let names = contactColumns(in: head, characters: characters) { return names }
         if let names = numberedRows(in: head) { return names }
+        if let names = symbolByline(in: head) { return names }
         guard let anchor = head.first(where: { Byline.emailAuthor($0) != nil }),
               anchor.bounds.minY < size.height * 0.34 else { return institutionalRows(in: head) }
         var result = Byline()
         for row in lines where row.bounds.midY >= anchor.bounds.midY {
-            if isRosterEnd(row.text) || row.bounds.minY - (result.rows.last ?? anchor).bounds.maxY > bodyHeight * 8 { break }
-            guard abs(row.bounds.minX - anchor.bounds.minX) < 9, let person = Byline.emailAuthor(row) else { continue }
+            if (!row.text.contains("@") && isRosterEnd(row.text)) || row.bounds.minY - (result.rows.last ?? anchor).bounds.maxY > bodyHeight * 8 { break }
+            guard abs(row.bounds.minX - anchor.bounds.minX) < 9 else { continue }
+            let numbered = row.text.contains(where: \.isNumber) && !row.text.contains("@")
+                ? Byline.numbered(Byline.normalizedAccents(row.text)) : []
+            guard let person = Byline.emailAuthor(row) ?? (numbered.count == 1 ? numbered.first : nil)
+            else { continue }
             result.rows.append(row)
             result.authors.append(person)
         }
         guard result.authors.count >= 3, result.authors.compactMap(\.email).count >= 2 else { return nil }
+        // A contact list may transition into rows of names without emails.
+        // Require repeated, aligned rows and exactly one name per spatial cell.
+        if let last = result.rows.last, result.authors.allSatisfy({ $0.email != nil }) {
+            var more = Byline()
+            for row in lines where row.bounds.midY > last.bounds.midY {
+                guard !isRosterEnd(row.text), !row.text.contains("@"), !row.text.contains(","),
+                      abs(row.bounds.minX - anchor.bounds.minX) < 6,
+                      row.bounds.minY - (more.rows.last ?? last).bounds.maxY < bodyHeight * 2.5,
+                      row.text.split(separator: " ").count >= 4 else { break }
+                let names = columnPeople(row, characters: characters)
+                guard names.count >= 2, names.allSatisfy({ $0.count == 1 }) else { break }
+                more.authors += names.flatMap { $0 }
+                more.rows.append(row)
+            }
+            if more.rows.count >= 2 {
+                result.rows += more.rows
+                result.authors += more.authors
+            }
+        }
         return result
+    }
+
+    private func columnPeople(_ row: TextLine, characters: (CGRect) -> [SpatialCharacter]) -> [[PaperAuthor]] {
+        let glyphs = characters(row.bounds).sorted { $0.bounds.minX < $1.bounds.minX }
+        var cells: [[SpatialCharacter]] = []
+        for glyph in glyphs {
+            if let prior = cells.last?.last, glyph.bounds.minX - prior.bounds.maxX <= row.bounds.height * 0.57 {
+                cells[cells.count - 1].append(glyph)
+            } else { cells.append([glyph]) }
+        }
+        return cells.map { authorNames(spatialText($0)) }
     }
 
     // A repeated name / institution pattern is sufficient even on papers
@@ -207,7 +263,17 @@ extension PageLayout {
             let chinese = authorNames(normalized)
             if chinese.count >= 2, chinese.allSatisfy({ $0.name.unicodeScalars.allSatisfy(\.isHanIdeograph) }),
                head.dropFirst(i + 1).prefix(3).contains(where: { isAuthorAffiliation($0.text) }) {
-                return Byline(authors: chinese, rows: [row])
+                var names = Byline(authors: chinese, rows: [row])
+                for next in head.dropFirst(i + 1) {
+                    guard !isAuthorAffiliation(next.text), next.text.first?.isNumber != true else { break }
+                    let text = next.text.replacingOccurrences(of: #",\s*(?=[*∗†‡])"#, with: "", options: .regularExpression)
+                    let extra = authorNames(text)
+                    guard !extra.isEmpty, extra.allSatisfy({ $0.name.unicodeScalars.allSatisfy(\.isHanIdeograph) })
+                    else { break }
+                    names.rows.append(next)
+                    names.authors += extra
+                }
+                return names
             }
             var result = Byline()
             for line in head.dropFirst(i) {
@@ -240,15 +306,8 @@ extension PageLayout {
                       (0...bodyHeight * 1.4).contains(head[index + 1].bounds.minY - row.bounds.maxY)
                 else { continue }
             }
-            let glyphs = characters(row.bounds).sorted { $0.bounds.minX < $1.bounds.minX }
-            var cells: [[SpatialCharacter]] = []
-            for glyph in glyphs {
-                if let prior = cells.last?.last, glyph.bounds.minX - prior.bounds.maxX <= row.bounds.height * 0.75 {
-                    cells[cells.count - 1].append(glyph)
-                } else { cells.append([glyph]) }
-            }
-            let people = cells.map { authorNames(spatialText($0)) }
-            guard cells.count >= 2, people.allSatisfy({ $0.count == 1 }) else { continue }
+            let people = columnPeople(row, characters: characters)
+            guard people.count >= 2, people.allSatisfy({ $0.count == 1 }) else { continue }
             result.rows.append(row)
             result.authors += people.flatMap { $0 }
         }
@@ -260,6 +319,7 @@ extension PageLayout {
         guard var start = head.first(where: {
             $0.text.filter(\.isNumber).count >= 3 && ($0.text.contains(",") || $0.text.contains("*")) && !isAuthorAffiliation($0.text)
                 && $0.text.first?.isUppercase == true && !$0.text.contains("://") && !$0.text.contains("@")
+                && Byline.numbered(Byline.normalizedAccents($0.text), recovering: true).count >= 2
         }) else { return nil }
         var rows: [TextLine] = []
         // A sidebar DOI can be merged into the first line of names. Recover
@@ -270,13 +330,14 @@ extension PageLayout {
                 && $0.text.contains(",") && Byline.numbered($0.text).count >= 2
         }) { start = previous }
         for line in [start] + lines.filter({ $0.bounds.midY > start.bounds.midY }) {
-            if abs(line.bounds.minX - start.bounds.minX) > 24 { continue }
-            if line.bounds.minY - (rows.last ?? start).bounds.maxY > bodyHeight || isAuthorAffiliation(line.text)
+            if abs(line.bounds.minX - start.bounds.minX) > 24 &&
+                abs(line.bounds.midX - start.bounds.midX) > 24 { continue }
+            if line.bounds.minY - (rows.last ?? start).bounds.maxY > bodyHeight || isAuthorAffiliation(line.text) || line.text.first?.isNumber == true
                 || line.text.contains("@") || isRosterEnd(line.text) { break }
             guard line.text.contains(where: \.isNumber) else { break }
             rows.append(line)
         }
-        let names = Byline.numbered(Byline.joined(rows))
+        let names = Byline.numbered(Byline.joined(rows), recovering: rows.count >= 3)
         return names.count >= 4 ? Byline(authors: names, rows: rows) : nil
     }
 }

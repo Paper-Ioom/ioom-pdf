@@ -2,11 +2,11 @@ import CoreGraphics
 import Foundation
 
 extension FrontMatterExtraction {
-    func resolvingRoster(in pages: inout [PaperPage]) -> PaperFrontMatter {
-        if let collaboration { return collaboration.resolve(front, pages: &pages) }
+    func resolvingRoster(in pages: inout [PaperPage], lines: [[TextLine]] = []) -> PaperFrontMatter {
+        if let collaboration { return collaboration.resolve(front, pages: &pages, lines: lines) }
         var result = front
         for i in pages.indices.dropFirst() {
-            let extended = result.continuingRoster(on: &pages[i])
+            let extended = result.continuingRoster(on: &pages[i], source: lines.indices.contains(i) ? lines[i] : [])
             guard extended.authors?.count != result.authors?.count else { break }
             result = extended
             if pages[i].blocks.contains(where: { $0.kind == .heading || isRosterEnd($0.text ?? "") }) { break }
@@ -36,7 +36,21 @@ extension PaperPage {
                   let single = TextLine(text: text, bounds: block.bounds) else { kept.append(block); continue }
             let source = block.sourceLines ?? [single]
             let rest = source.filter { line in
-                !rows.contains { $0.bounds == line.bounds && $0.text == line.text }
+                if rows.contains(where: {
+                    $0.bounds == line.bounds && ($0.text == line.text || $0.printedSource == line.text)
+                }) { return false }
+                // Body reflow can join the left and right columns. Both parts
+                // must be confirmed and account for the entire original line.
+                let parts = rows.filter { line.bounds.contains($0.bounds) }
+                // The paragraph composer can append a detached accent to
+                // the original line, expanding its bounds vertically.
+                if parts.count == 1, let source = parts[0].printedSource,
+                   line.text.hasPrefix(source + " "), line.text.count == source.count + 2,
+                   let accent = line.text.last, "ˇ¨´˜ˆ¸˘".contains(accent) { return false }
+                guard parts.count >= 2 else { return true }
+                let text = parts.sorted { $0.bounds.minX < $1.bounds.minX }
+                    .map { $0.printedSource ?? $0.text }.joined(separator: " ")
+                return text != line.text
             }
             if rest.count == source.count { kept.append(block) }
             else if !rest.isEmpty {
@@ -58,7 +72,7 @@ extension PaperFrontMatter {
                          abstract: abstract, keywords: keywords, abstractHeading: abstractHeading)
     }
 
-    func continuingRoster(on page: inout PaperPage) -> PaperFrontMatter {
+    func continuingRoster(on page: inout PaperPage, source: [TextLine] = []) -> PaperFrontMatter {
         guard let authors, authors.count >= 2, let byline, let anchor = byline.regions.last?.bounds,
               abstract == nil else { return self }
         let hasEmails = authors.contains { $0.email != nil }
@@ -104,10 +118,48 @@ extension PaperFrontMatter {
             extra += unique
             rows.append(line)
         }
-        guard !extra.isEmpty, terminated || extra.count >= 2 else { return self }
+        // A one-person tail can also be confirmed by its numbered address table.
+        let nextMarkers = Set(extra.flatMap { $0.affiliationMarkers ?? [] })
+        let confirmed = !nextMarkers.isEmpty && (source.isEmpty ? lines : source).prefix(18).contains { row in
+            nextMarkers.contains(String(row.text.prefix(while: \.isNumber))) && isAuthorAffiliation(row.text)
+        }
+        guard !extra.isEmpty, terminated || extra.count >= 2 || confirmed else { return self }
         let evidence = PaperText(text: byline.text + " " + rows.map(\.text).joined(separator: " "),
                                  regions: byline.regions + rows.map { PaperRegion(pageIndex: page.index, bounds: $0.bounds) })
         page.removeRosterRows(rows)
         return replacingRoster(authors + extra, evidence: evidence)
+    }
+}
+
+extension PaperFrontMatter {
+    /// Resolve a missing column gap only with independent, comma-delimited
+    /// evidence for both names in lists containing other known authors.
+    mutating func separateRunOnNames(in lines: [[TextLine]]) {
+        guard let names = authors, let byline, let last = byline.regions.last,
+              names.count > byline.regions.count, names.contains(where: { $0.email != nil }),
+              names.contains(where: { $0.email == nil && $0.name.split(separator: " ").count >= 4 }) else { return }
+        let known = Set(names.map(\.name))
+        var confirmed = Set<String>()
+        for page in lines.dropFirst(last.pageIndex + 1) {
+            for row in page where row.text.contains(",") {
+                let parts = row.text.split(whereSeparator: { $0 == "," || $0 == ":" })
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                if parts.count >= 3 && !known.isDisjoint(with: parts) { confirmed.formUnion(parts) }
+            }
+        }
+        authors = names.flatMap { author -> [PaperAuthor] in
+            let words = author.name.split(separator: " ")
+            guard words.count >= 4, author.email == nil, author.orcid == nil,
+                  author.affiliationMarkers == nil, author.noteMarkers == nil,
+                  !confirmed.contains(author.name) else { return [author] }
+            let pairs = (2...words.count - 2).compactMap { split -> [String]? in
+                let pair = [words.prefix(split).joined(separator: " "), words.dropFirst(split).joined(separator: " ")]
+                return pair.allSatisfy { confirmed.contains($0) && !known.contains($0) && Byline.named($0) } ? pair : nil
+            }
+            guard pairs.count == 1 else { return [author] }
+            return pairs[0].map {
+                PaperAuthor(name: $0, affiliationMarkers: nil, noteMarkers: nil, isCorresponding: nil, email: nil)
+            }
+        }
     }
 }

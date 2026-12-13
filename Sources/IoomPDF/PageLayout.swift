@@ -10,6 +10,11 @@ struct TextLine {
 
     private static let substitutions = CharacterSet(charactersIn: "\u{FB00}\u{FB01}\u{FB02}\u{FB03}\u{FB04}\u{00AD}")
 
+    var startsBullet: Bool {
+        guard let first = text.first, !first.isASCII else { return false }
+        return "•◦▪‣●➢➤⮚►▶".contains(first)
+    }
+
     init?(text: String, bounds: CGRect, endsInSoftHyphen: Bool = false) {
         guard bounds.isFiniteRegion, !text.isEmpty else { return nil }
         self.bounds = bounds
@@ -47,11 +52,32 @@ struct TextLine {
 
 public struct PageReadingBand: Encodable {
     public let bounds: CGRect
-    /// X coordinate of the gap between columns, if present.
+    /// First column gap, retained for existing single- and two-column consumers.
     public let gutter: CGFloat?
+    /// All column gaps from left to right, present for three or more columns.
+    public let gutters: [CGFloat]?
+
+    public var columnCount: Int { (gutters?.count ?? (gutter == nil ? 0 : 1)) + 1 }
+    var dividers: [CGFloat] { gutters ?? gutter.map { [$0] } ?? [] }
+
+    init(bounds: CGRect, gutter: CGFloat?) {
+        self.bounds = bounds
+        self.gutter = gutter
+        self.gutters = nil
+    }
+
+    init(bounds: CGRect, gutters: [CGFloat]) {
+        self.bounds = bounds
+        self.gutter = gutters.first
+        self.gutters = gutters.count > 1 ? gutters : nil
+    }
 
     func column(for rect: CGRect) -> Int? {
         guard let gutter else { return 0 }
+        if let gutters {
+            if gutters.contains(where: { rect.minX < $0 - 8 && rect.maxX > $0 + 8 }) { return nil }
+            return gutters.firstIndex(where: { rect.midX < $0 }) ?? gutters.count
+        }
         if rect.minX < gutter - 8 && rect.maxX > gutter + 8 { return nil }
         return rect.midX < gutter ? 0 : 1
     }
@@ -135,7 +161,10 @@ struct PageLayout {
 
     func compose(visuals: [PaperBlock], firstPage: Bool, classifyLocalTitles: Bool = false,
                  recognizeScannedNotes: (([TextLine], [CGFloat]) -> ScanFootnotes.Result)? = nil,
-                 markNativeReferences: (([TextLine], [PaperBlock]) -> [TextLine])? = nil)
+                 markNativeReferences: (([TextLine], [PaperBlock]) -> [TextLine])? = nil,
+                 headingFont: ((TextLine) -> HeadingFont?)? = nil, hasContentsTitle: Bool = false,
+                 bylineBand: Range<CGFloat>? = nil, frontTitle: CGRect? = nil,
+                 columnCharacters: ((CGRect) -> [SpatialCharacter])? = nil)
         -> (blocks: [PaperBlock], bands: [PageReadingBand]) {
         struct Item {
             let bounds: CGRect
@@ -154,9 +183,12 @@ struct PageLayout {
             let bounds = block.captionBounds.map { block.bounds.union($0) } ?? block.bounds
             return Item(bounds: bounds, line: nil, block: block)
         }
-        let bands = readingBands(lines: surviving, objects: objects.map(\.bounds))
+        let base = readingBands(lines: surviving, objects: objects.map(\.bounds))
+        let flow = parallelColumns(in: surviving, bands: base, objects: objects.map(\.bounds), characters: columnCharacters)
+        let bands = flow.bands
         let freeLines = bands.flatMap { band in
-            Self.mergeFragments(surviving.filter { owns($0.bounds, in: band) }, split: band.gutter, joinInlineSymbols: true)
+            Self.mergeFragments(flow.lines.filter { owns($0.bounds, in: band) }, split: band.gutter,
+                                gutters: band.gutters, joinInlineSymbols: true)
         }
             .filter { !Self.isPageNumber($0, height: size.height) }
         let local = classifyLocalTitles ? localArticleHeaders(in: freeLines) : (blocks: [], rows: Set<Int>())
@@ -175,8 +207,13 @@ struct PageLayout {
             !notes.contains { $0.bounds.contains(CGPoint(x: line.bounds.midX, y: line.bounds.midY)) }
         }
         if !notes.isEmpty, let markNativeReferences { body = markNativeReferences(body, notes) }
-        let items = body.map { Item(bounds: $0.bounds, line: $0, block: nil) }
-            + objects + (local.blocks + rules.blocks).map { Item(bounds: $0.bounds, line: nil, block: $0) }
+        let headings = recognizeHeadings(in: body, bands: bands, firstPage: firstPage,
+                                         hasContentsTitle: hasContentsTitle, bylineBand: bylineBand,
+                                         captions: visuals.compactMap(\.captionBounds), font: headingFont,
+                                         columnHeaders: flow.headers, frontTitle: frontTitle)
+        let items = body.enumerated().compactMap { index, line in
+            headings.rows.contains(index) ? nil : Item(bounds: line.bounds, line: line, block: nil)
+        } + objects + (local.blocks + rules.blocks + headings.blocks).map { Item(bounds: $0.bounds, line: nil, block: $0) }
         let sorted = items.sorted {
             if abs($0.bounds.midY - $1.bounds.midY) < 0.001 { return $0.bounds.minX < $1.bounds.minX }
             return $0.bounds.midY < $1.bounds.midY
@@ -185,7 +222,6 @@ struct PageLayout {
         var paragraph: [TextLine] = []
         var paragraphBounds = CGRect.null
         var paragraphColumn: Int?
-        var hasTitle = false
 
         func flush() {
             guard !paragraph.isEmpty else { return }
@@ -203,21 +239,15 @@ struct PageLayout {
                 return
             }
             guard let line = item.line else { return }
-            if let level = headingLevel(for: line, canBeTitle: firstPage && !hasTitle) {
-                flush()
-                if level == 1 { hasTitle = true }
-                result.append(PaperBlock(.heading, bounds: line.bounds, text: line.text, headingLevel: level))
-                return
-            }
             let column = band.column(for: line.bounds)
             if let previous = paragraph.last {
                 let gap = line.bounds.minY - previous.bounds.maxY
                 let inset = line.bounds.minX - previous.bounds.minX
-                let hangingIndent = paragraph.first?.text.hasPrefix("• ") == true
+                let hangingIndent = paragraph.first?.startsBullet == true
                 let continuesWord = reflow.repair(previous.text, next: line.text,
                                                    soft: previous.endsInSoftHyphen, requireEvidence: true) != nil
                 let indent = inset > bodyHeight * 0.7 && inset < bodyHeight * 4 && !hangingIndent && !continuesWord
-                let listStart = line.text.hasPrefix("• ") || line.text.hasPrefix("– ")
+                let listStart = line.startsBullet || line.text.hasPrefix("– ")
                 let sameBaseline = abs(line.bounds.midY - previous.bounds.midY) < min(5.8, bodyHeight * 0.65)
                 if column != paragraphColumn || listStart
                     || (!sameBaseline && (gap > max(5, bodyHeight * 0.66) || gap < -bodyHeight || indent)) {
@@ -237,11 +267,11 @@ struct PageLayout {
                 continue
             }
             let spanning = bandItems.filter { band.column(for: $0.bounds) == nil }
-            var lanes: [[Item]] = [[], []]
+            var lanes = Array(repeating: [Item](), count: band.columnCount)
             for item in bandItems {
                 if let column = band.column(for: item.bounds) { lanes[column].append(item) }
             }
-            var offsets = [0, 0]
+            var offsets = Array(repeating: 0, count: lanes.count)
             for boundary in spanning {
                 for lane in lanes.indices {
                     while offsets[lane] < lanes[lane].count,
@@ -552,7 +582,8 @@ struct PageLayout {
         }
     }
 
-    private static func mergeFragments(_ lines: [TextLine], split: CGFloat?, joinInlineSymbols: Bool = false) -> [TextLine] {
+    private static func mergeFragments(_ lines: [TextLine], split: CGFloat?, gutters: [CGFloat]? = nil,
+                                       joinInlineSymbols: Bool = false) -> [TextLine] {
         let sorted = lines.sorted { $0.bounds.midY < $1.bounds.midY }
         var result: [TextLine] = []
         var row: [TextLine] = []
@@ -562,7 +593,9 @@ struct PageLayout {
             for line in row.sorted(by: { $0.bounds.minX < $1.bounds.minX }) {
                 if let last = result.last, abs(last.bounds.midY - line.bounds.midY) <= verticalTolerance {
                     let gap = line.bounds.minX - last.bounds.maxX
-                    let acrossGutter = split.map {
+                    let acrossGutter = gutters?.contains {
+                        last.bounds.maxX <= $0 + 2 && line.bounds.minX >= $0 - 2
+                    } ?? split.map {
                         last.bounds.maxX <= $0 + 2 && line.bounds.minX >= $0 - 2
                     } ?? false
                     let maxGap = min(20, max(last.bounds.height, line.bounds.height) * 1.65)

@@ -2,14 +2,15 @@ import Darwin
 import Foundation
 import IoomPDF
 
-private let version = "v0.1"
+private let version = "v0.2"
 
 private let usage = """
 Usage: ioom-pdf <paper.pdf> [-o <path>] [options]
 
   -o, --output PATH       Output file (default: next to the PDF), or - for JSON on stdout
   --format FORMAT         json (default) or markdown (inferred from .md or .markdown)
-  --no-ocr                Skip Vision OCR on pages without usable text
+  --no-ocr                Skip Vision page and chart OCR
+  --pdfkit-text           Use PDFKit for all text layers
   --ocr-language TAG      Add a Vision language tag, e.g. en-US or zh-Hans
   --jobs N                Limit concurrent page parsing (default: automatic)
   --text-only             Skip detection and rendering of visual blocks
@@ -100,6 +101,7 @@ private func run(arguments: [String]) throws {
             }
             options.parse.maxConcurrentPages = count
         case "--no-ocr": options.parse.useOCR = false
+        case "--pdfkit-text": options.parse.useDirectText = false
         case "--latex": useLatex = true
         case "--math-ocr-root":
             guard let value = arguments.next(), !value.isEmpty else {

@@ -16,6 +16,24 @@ final class BylineRegionTests: XCTestCase {
         }, usedOCR: false, ocrError: nil, margins: nil, readingBands: [])
     }
 
+    func testDecimalMeasurementsAreNotAffiliationMarkers() {
+        let rows = (1...4).map { index in
+            row("Trial v\(index) Average (0.5, 0.5) 74.00 71.16 88.01 66.14", CGFloat(index * 14 + 90))
+        }
+        let layout = PageLayout(lines: rows, size: size)
+        XCTAssertNil(layout.recognizeFrontMatter()?.front.byline)
+    }
+
+    func testChapterLabelStaysBeforeDisplayHeading() {
+        let rows = [row("Chapter 12", 160, width: 80, height: 20),
+                    row("Statistical estimation", 202, width: 288, height: 24),
+                    row("This chapter gives an overview of estimation theory.", 255),
+                    row("A sample is drawn to estimate the population mean.", 269),
+                    row("The standard error depends on the sample size.", 283)]
+        let layout = PageLayout(lines: rows, size: size)
+        XCTAssertNil(layout.recognizeFrontMatter()?.front.title)
+    }
+
     func testRepeatedAffiliationsIdentifyAuthorsWithoutTitleOrEmails() throws {
         let rows = [row("Ava Smith", 50), row("Northern University", 66),
                     row("Ren Jones", 90), row("Eastern University", 106)]

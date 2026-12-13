@@ -335,6 +335,13 @@ private func assembleArticle(_ pages: [PaperPage], front: PaperFrontMatter?, sou
                         ocrErrors: Dictionary(uniqueKeysWithValues: errors))
 }
 
+private func isReferenceContinuation(_ text: String, box: CGRect, height: CGFloat) -> Bool {
+    if box.height > height * 0.25 || text.hasPrefix("Article number, page ") { return true }
+    if box.maxY < height * 0.13, text.last?.isNumber == true || text.contains(" 期 ") ||
+        text.filter({ !$0.isWhitespace }).hasSuffix("学报") { return true }
+    return text.contains(",") && InformationText.year.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+}
+
 private func reflowAcrossBoundaries(_ pages: [PaperPage], title: String?)
     -> [(block: PaperBlock, regions: [PaperRegion])] {
     var flow = pages.flatMap { page in
@@ -351,14 +358,26 @@ private func reflowAcrossBoundaries(_ pages: [PaperPage], title: String?)
 
     var precedingIndex: Int?
     var followsBody = false
-    var inBibliography = false
+    var section: PaperSectionKind?
     for index in flow.indices {
-        let kind = flow[index].block.kind
-        if kind == .heading {
-            precedingIndex = nil
-            inBibliography = flow[index].block.text.flatMap(PaperSectionKind.fromHeading) == .references
+        let block = flow[index].block
+        if block.kind == .heading, let text = block.text {
+            let proposed = PaperSectionKind.fromHeading(text)
+            let height = heights[flow[index].regions[0].pageIndex]
+            // Running heads and individual entries can have the same font
+            // as subheadings. Don't let them terminate a bibliography.
+            if proposed == nil, !block.startsArticle,
+               (section == .references && isReferenceContinuation(text, box: block.bounds, height: height))
+                || (section == .acknowledgements && isFunding(text, in: section)) {
+                flow[index].block = PaperBlock(.paragraph, bounds: block.bounds, text: text,
+                                               sourceLines: block.sourceLines)
+            } else {
+                precedingIndex = nil
+                section = proposed
+            }
         }
-        if inBibliography { continue }
+        let kind = flow[index].block.kind
+        if section == .references { continue }
         guard kind == .paragraph, let current = flow[index].block.text else {
             if kind != .footnote { followsBody = false }
             continue

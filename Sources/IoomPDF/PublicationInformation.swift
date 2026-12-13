@@ -273,7 +273,17 @@ enum PublicationInformation {
                         add(.journal, line.text, PaperEvidence(proof))
                     }
                 }
-                if ids.count == 1, let cover = coverDOI(in: own, nextPage: nextPage, frontTitle: front?.title) {
+                // The second-page title can be a heading, outside the paragraph stream.
+                var candidates = nextPage.compactMap { block in
+                    block.block.text.map { PaperText(text: $0, regions: block.regions) }
+                }
+                for section in articleSections where section.kind != .references {
+                    if let heading = section.heading, let first = heading.regions.first,
+                       first.pageIndex == 1, first.bounds.midY < height * 0.30 {
+                        candidates.append(heading)
+                    }
+                }
+                if ids.count == 1, let cover = coverDOI(in: own, nextPage: candidates, frontTitle: front?.title) {
                     addDOI(cover.text, evidence: PaperEvidence(cover), as: .citation)
                 }
             }
@@ -413,7 +423,7 @@ enum PublicationInformation {
         return result
     }
 
-    private static func coverDOI(in blocks: [PaperArticleBlock], nextPage: [PaperArticleBlock], frontTitle: PaperText?) -> PaperText? {
+    private static func coverDOI(in blocks: [PaperArticleBlock], nextPage: [PaperText], frontTitle: PaperText?) -> PaperText? {
         let links = blocks.filter { isOnlineCover($0.block.text ?? "") }
         guard links.count == 1, let link = links.first, let text = link.block.text,
               let url = InformationText.captures(InformationText.url, in: text).first, text.hasSuffix(url),
@@ -424,8 +434,7 @@ enum PublicationInformation {
         // A recognized cover title has already been lifted out of the paragraph stream.
         let compact = byline?.block.text?.filter { !$0.isWhitespace } ?? ""
         for block in nextPage {
-            guard let heading = block.block.text,
-                  let name = InformationText.captures(coverTitleLine, in: heading, group: 1).first else { continue }
+            guard let name = InformationText.captures(coverTitleLine, in: block.text, group: 1).first else { continue }
             let expected = name.filter { !$0.isWhitespace }
             if let frontTitle, frontTitle.text.filter({ !$0.isWhitespace }) == expected,
                frontTitle.regions.contains(where: { $0.pageIndex == 0 && $0.bounds.maxY <= link.region.bounds.minY }) {

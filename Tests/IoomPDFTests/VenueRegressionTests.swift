@@ -89,6 +89,14 @@ final class VenueRegressionTests: XCTestCase {
         let doi = facts(own).filter { $0.kind == .doi }
         XCTAssertEqual(doi.map(\.value), ["10.6052/0459-1879-21-373"])
         XCTAssertEqual(doi.first?.evidence.first?.regions, online.regions + byline.regions + article.regions)
+        let cover = PaperSection(kind: nil, heading: nil, level: nil, startsArticle: nil,
+                                 blocks: [byline, online, recommendations, foreign])
+        let repeated = PaperText(text: title + "1)", regions: article.regions)
+        let pageTwo = PaperSection(kind: nil, heading: repeated, level: 1, startsArticle: nil, blocks: nil)
+        let lifted = PublicationInformation.parse(front: nil, metadata: nil, sidebar: [], margins: [],
+                                                  sections: [cover, pageTwo], articleIndices: [0, 0],
+                                                  firstPageSize: CGSize(width: 600, height: 800))
+        XCTAssertEqual(lifted.filter { $0.kind == .doi }.map(\.value), doi.map(\.value))
         for uncertain in [
             [byline, online, recommendations, foreign],
             [byline, recommendations, foreign, article],

@@ -6,7 +6,9 @@ struct PDFTableMarks {
     struct TextRun {
         let x: Range<CGFloat>
         let baseline: CGFloat
-        let bold: Bool
+        let font: HeadingFont
+
+        var bold: Bool { font.bold }
     }
 
     struct Rule {
@@ -15,10 +17,27 @@ struct PDFTableMarks {
     }
 
     fileprivate var text: [TextRun] = []
+    private var baselineOrder: [Int] = []
     fileprivate var rules: [Rule] = []
 
     init(geometry: PageGeometry) {
-        self = TableMarkScanner(geometry: geometry).scan()
+        self.init(scanner: TableMarkScanner(geometry: geometry))
+    }
+
+    static func simplePage(_ geometry: PageGeometry) -> (lines: [TextLine], marks: Self)? {
+        guard let collector = PDFSimpleText(geometry: geometry) else { return nil }
+        let scanner = TableMarkScanner(geometry: geometry)
+        scanner.collector = collector
+        let marks = Self(scanner: scanner)
+        guard let lines = scanner.collector?.finish() else { return nil }
+        return (lines, marks)
+    }
+
+    private init(scanner: TableMarkScanner) {
+        self = scanner.scan()
+        // Keep the original run order for ties in table styling. The same
+        // index serves heading queries, including titles bordering figures.
+        baselineOrder = text.indices.sorted { text[$0].baseline < text[$1].baseline }
     }
 
     fileprivate init() {}
@@ -46,13 +65,54 @@ struct PDFTableMarks {
     private func textRun(for glyph: SpatialCharacter) -> TextRun? {
         let box = glyph.bounds
         let baseline = box.maxY - box.height * 0.2
-        return text.lazy.filter {
-            $0.x.contains(box.midX) && abs($0.baseline - baseline) < max(1.15, box.height * 0.28)
-        }.min { abs($0.baseline - baseline) < abs($1.baseline - baseline) }
+        let tolerance = max(1.15, box.height * 0.28)
+        var best = Int.max
+        var distance = tolerance
+        for i in runsStarting(at: baseline - tolerance) {
+            let run = text[i]
+            let delta = run.baseline - baseline
+            if delta > distance { break }
+            let d = abs(delta)
+            if d < tolerance, d < distance || (d == distance && i < best), run.x.contains(box.midX) {
+                best = i
+                distance = d
+            }
+        }
+        return best == Int.max ? nil : text[best]
+    }
+
+    private func runsStarting(at minY: CGFloat) -> ArraySlice<Int> {
+        var lower = 0
+        var upper = baselineOrder.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if text[baselineOrder[middle]].baseline < minY { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return baselineOrder[lower...]
+    }
+
+    func dominantFont(in box: CGRect) -> HeadingFont? {
+        let maxY = box.maxY + 1.25
+        var weights: [HeadingFont: CGFloat] = [:]
+        var width: CGFloat = 0
+        for i in runsStarting(at: box.midY) {
+            let run = text[i]
+            if run.baseline > maxY { break }
+            let overlap = min(box.maxX, run.x.upperBound) - max(box.minX, run.x.lowerBound)
+            if overlap > 0, run.font.size > 0 {
+                weights[run.font, default: 0] += overlap
+                width += overlap
+            }
+        }
+        guard let best = weights.max(by: { $0.value < $1.value }), best.value >= max(box.width * 0.52, width * 0.57)
+        else { return nil }
+        return best.key
     }
 }
 
 struct PDFTextMetrics {
+    let name: String
     let bold: Bool
     let doubleByte: Bool
     let widths: [Int: CGFloat]
@@ -60,6 +120,7 @@ struct PDFTextMetrics {
 
     init?(_ dictionary: CGPDFDictionaryRef) {
         let base = pdfName(dictionary, "BaseFont").split(separator: "+").last.map(String.init) ?? ""
+        name = base
         let subtype = pdfName(dictionary, "Subtype")
         var descriptor: CGPDFDictionaryRef?
         var body = dictionary
@@ -159,6 +220,7 @@ private final class TableMarkScanner {
     private struct Graphics {
         var ctm = CGAffineTransform.identity
         var font: PDFTextMetrics?
+        var simpleFont: PDFSimpleText.Font?
         var fontSize: CGFloat = 0
         var leading: CGFloat = 0
         var scale: CGFloat = 1
@@ -176,6 +238,17 @@ private final class TableMarkScanner {
     private var line = CGAffineTransform.identity
     private var advance: CGFloat? = 0
     private var fonts: [CGPDFDictionaryRef: PDFTextMetrics] = [:]
+    private var simpleFonts: [CGPDFDictionaryRef: PDFSimpleText.Font] = [:]
+    // A failed direct read discards both the provisional text and its marks.
+    // Standalone style scans must always run to completion.
+    private var directScanner: CGPDFScannerRef?
+    private var formDepth = 0
+    var collector: PDFSimpleText? {
+        didSet {
+            if collector == nil, let directScanner { CGPDFScannerStop(directScanner) }
+        }
+    }
+    private var inText = false
     private var points: [CGPoint] = []
     private var straight = true
     private var marks = PDFTableMarks()
@@ -185,15 +258,89 @@ private final class TableMarkScanner {
     }
 
     func scan() -> PDFTableMarks {
-        guard let operators = CGPDFOperatorTableCreate() else { return marks }
-        defer { CGPDFOperatorTableRelease(operators) }
-        for (name, callback) in Self.callbacks { CGPDFOperatorTableSetCallback(operators, name, callback) }
         let stream = CGPDFContentStreamCreateWithPage(geometry.page)
         defer { CGPDFContentStreamRelease(stream) }
+        return scan(stream)
+    }
+
+    private func scan(_ stream: CGPDFContentStreamRef) -> PDFTableMarks {
+        guard let operators = CGPDFOperatorTableCreate() else { collector = nil; return marks }
+        defer { CGPDFOperatorTableRelease(operators) }
+        for (name, callback) in Self.callbacks { CGPDFOperatorTableSetCallback(operators, name, callback) }
+        if collector != nil {
+            CGPDFOperatorTableSetCallback(operators, "gs", { scanner, info in
+                var state: CGPDFDictionaryRef?
+                guard let name = pdfPopName(scanner), let obj = pdfResource(scanner, "ExtGState", name),
+                      CGPDFObjectGetValue(obj, .dictionary, &state), let state,
+                      !pdfHas(state, "Font"), (pdfNumber(state, "ca") ?? 1) == 1,
+                      !pdfHas(state, "SMask") || pdfName(state, "SMask") == "None" else {
+                    TableMarkScanner.context(info).collector = nil
+                    return
+                }
+            })
+            CGPDFOperatorTableSetCallback(operators, "BDC", { scanner, info in
+                var props: CGPDFDictionaryRef?
+                guard CGPDFScannerPopDictionary(scanner, &props), let props, !pdfHas(props, "ActualText"),
+                      !pdfHas(props, "Alt"), !pdfHas(props, "OC"), let tag = pdfPopName(scanner),
+                      String(cString: tag) != "OC" else {
+                    TableMarkScanner.context(info).collector = nil
+                    return
+                }
+            })
+            // Unsupported painting, marked content or font overrides must
+            // invalidate the page even if they occur after the last text run.
+            CGPDFOperatorTableSetCallback(operators, "Do", { scanner, info in
+                let s = TableMarkScanner.context(info)
+                if !s.readObject(scanner) { s.collector = nil }
+            })
+            for name in ["BI", "EI", "BMC", "W", "W*", "'", "\"", "Ts", "Tr", "Tz"] {
+                CGPDFOperatorTableSetCallback(operators, name, { _, info in TableMarkScanner.context(info).collector = nil })
+            }
+        }
         let scanner = CGPDFScannerCreate(stream, operators, Unmanaged.passUnretained(self).toOpaque())
         defer { CGPDFScannerRelease(scanner) }
-        _ = CGPDFScannerScan(scanner)
+        let direct = collector != nil
+        if direct { directScanner = scanner }
+        let complete = CGPDFScannerScan(scanner)
+        directScanner = nil
+        if !complete || !stack.isEmpty || inText { collector = nil }
+        if direct && collector == nil { return PDFTableMarks() }
         return marks
+    }
+
+    private func readObject(_ scanner: CGPDFScannerRef) -> Bool {
+        var reference: CGPDFStreamRef?
+        guard let collector, !inText, let name = pdfPopName(scanner),
+              let object = pdfResource(scanner, "XObject", name),
+              CGPDFObjectGetValue(object, .stream, &reference), let reference,
+              let dict = CGPDFStreamGetDictionary(reference), !pdfHas(dict, "OC") else { return false }
+        switch pdfName(dict, "Subtype") {
+        case "Image":
+            return collector.image(graphics.ctm)
+        case "Form":
+            // Some publishers overlay a small page-number stream on the main
+            // article. Restrict recursion to unclipped, full-page overlays.
+            guard formDepth < 2, graphics.ctm.isIdentity, collector.reserveForm(),
+                  !pdfHas(dict, "Group"), !pdfHas(dict, "Ref"),
+                  let length = pdfNumber(dict, "Length"), (1...4096).contains(length),
+                  let resources = pdfDictionary(dict, "Resources"),
+                  let box = pdfArray(dict, "BBox").flatMap({ pdfNumbers($0, limit: 4) }), box.count == 4,
+                  CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1])
+                    .contains(geometry.page.getBoxRect(.cropBox)) else { return false }
+            if pdfHas(dict, "Matrix") {
+                guard let m = pdfArray(dict, "Matrix"), pdfNumbers(m, limit: 6) == [1, 0, 0, 1, 0, 0] else { return false }
+            }
+            let stream = CGPDFContentStreamCreateWithStream(reference, resources, CGPDFScannerGetContentStream(scanner))
+            defer { CGPDFContentStreamRelease(stream) }
+            let child = TableMarkScanner(geometry: geometry)
+            child.collector = collector
+            child.graphics = graphics
+            child.formDepth = formDepth + 1
+            _ = child.scan(stream)
+            return child.collector != nil
+        default:
+            return false
+        }
     }
 
     private static func context(_ info: UnsafeMutableRawPointer?) -> TableMarkScanner {
@@ -202,29 +349,55 @@ private final class TableMarkScanner {
 
     private static let callbacks: [(String, CGPDFOperatorCallback)] = [
         ("q", { _, info in let s = context(info); s.stack.append(s.graphics) }),
-        ("Q", { _, info in let s = context(info); if let saved = s.stack.popLast() { s.graphics = saved } }),
+        ("Q", { _, info in
+            let s = context(info)
+            if let saved = s.stack.popLast() { s.graphics = saved } else { s.collector = nil }
+        }),
         ("cm", { scanner, info in
             let s = context(info)
             if let matrix = pdfPopMatrix(scanner) { s.graphics.ctm = matrix.concatenating(s.graphics.ctm) }
+            else { s.collector = nil }
         }),
-        ("BT", { _, info in let s = context(info); s.line = .identity; s.advance = 0 }),
+        ("BT", { _, info in
+            let s = context(info)
+            if s.inText { s.collector = nil }
+            s.inText = true
+            s.line = .identity
+            s.advance = 0
+        }),
+        ("ET", { _, info in
+            let s = context(info)
+            if !s.inText { s.collector = nil }
+            s.inText = false
+        }),
         ("Tf", { scanner, info in context(info).selectFont(scanner) }),
         ("Tm", { scanner, info in
             let s = context(info)
             if let matrix = pdfPopMatrix(scanner) { s.line = matrix; s.advance = 0 }
+            else { s.collector = nil }
         }),
         ("Td", { scanner, info in context(info).moveLine(scanner, setLeading: false) }),
         ("TD", { scanner, info in context(info).moveLine(scanner, setLeading: true) }),
         ("T*", { _, info in let s = context(info); s.move(x: 0, y: -s.graphics.leading) }),
-        ("TL", { scanner, info in if let n = pop(scanner) { context(info).graphics.leading = n } }),
+        ("TL", { scanner, info in
+            guard let n = pop(scanner) else { context(info).collector = nil; return }
+            context(info).graphics.leading = n
+        }),
         ("Tz", { scanner, info in if let n = pop(scanner) { context(info).graphics.scale = n / 100 } }),
-        ("Tc", { scanner, info in if let n = pop(scanner) { context(info).graphics.characterSpace = n } }),
-        ("Tw", { scanner, info in if let n = pop(scanner) { context(info).graphics.wordSpace = n } }),
+        ("Tc", { scanner, info in
+            guard let n = pop(scanner) else { context(info).collector = nil; return }
+            context(info).graphics.characterSpace = n
+        }),
+        ("Tw", { scanner, info in
+            guard let n = pop(scanner) else { context(info).collector = nil; return }
+            context(info).graphics.wordSpace = n
+        }),
         ("Ts", { scanner, info in if let n = pop(scanner) { context(info).graphics.rise = n } }),
         ("Tr", { scanner, info in if let n = pop(scanner) { context(info).graphics.rendering = n } }),
         ("Tj", { scanner, info in
             var string: CGPDFStringRef?
             if CGPDFScannerPopString(scanner, &string), let string { context(info).show(string) }
+            else { context(info).collector = nil }
         }),
         ("TJ", { scanner, info in context(info).showArray(scanner) }),
         ("'", { scanner, info in context(info).showNextLine(scanner, setSpacing: false) }),
@@ -261,20 +434,34 @@ private final class TableMarkScanner {
 
     private func selectFont(_ scanner: CGPDFScannerRef) {
         var name: UnsafePointer<CChar>?
-        guard let size = Self.pop(scanner), CGPDFScannerPopName(scanner, &name), let name else { return }
+        guard let size = Self.pop(scanner), CGPDFScannerPopName(scanner, &name), let name else {
+            collector = nil
+            return
+        }
         graphics.fontSize = size
         let reference = CGPDFContentStreamGetResource(CGPDFScannerGetContentStream(scanner), "Font", name)
         var dictionary: CGPDFDictionaryRef?
         guard let reference, CGPDFObjectGetValue(reference, .dictionary, &dictionary), let dictionary else {
             graphics.font = nil
+            collector = nil
             return
+        }
+        if collector != nil {
+            if simpleFonts[dictionary] == nil {
+                guard simpleFonts.count < 8, let font = PDFSimpleText.Font(dictionary) else {
+                    collector = nil
+                    return
+                }
+                simpleFonts[dictionary] = font
+            }
+            graphics.simpleFont = simpleFonts[dictionary]
         }
         if fonts[dictionary] == nil { fonts[dictionary] = PDFTextMetrics(dictionary) }
         graphics.font = fonts[dictionary]
     }
 
     private func moveLine(_ scanner: CGPDFScannerRef, setLeading: Bool) {
-        guard let y = Self.pop(scanner), let x = Self.pop(scanner) else { return }
+        guard let y = Self.pop(scanner), let x = Self.pop(scanner) else { collector = nil; return }
         if setLeading { graphics.leading = -y }
         move(x: x, y: y)
     }
@@ -297,40 +484,71 @@ private final class TableMarkScanner {
 
     private func showArray(_ scanner: CGPDFScannerRef) {
         var array: CGPDFArrayRef?
-        guard CGPDFScannerPopArray(scanner, &array), let array else { return }
+        guard CGPDFScannerPopArray(scanner, &array), let array else { collector = nil; return }
         for i in 0..<CGPDFArrayGetCount(array) {
+            if directScanner != nil && collector == nil { return }
             var string: CGPDFStringRef?
             var adjustment: CGPDFReal = 0
             if CGPDFArrayGetString(array, i, &string), let string {
                 show(string)
             } else if CGPDFArrayGetNumber(array, i, &adjustment), let advance {
                 self.advance = advance - adjustment / 1000 * graphics.fontSize * graphics.scale
+            } else {
+                collector = nil
             }
         }
     }
 
     private func show(_ string: CGPDFStringRef) {
+        let count = CGPDFStringGetLength(string)
+        if count == 0 { return }
         guard let start = advance, let font = graphics.font, let bytes = CGPDFStringGetBytePtr(string) else {
+            collector = nil
             advance = nil
             return
         }
-        let count = CGPDFStringGetLength(string)
         let strideLength = font.doubleByte ? 2 : 1
-        guard count % strideLength == 0 else { advance = nil; return }
+        guard count % strideLength == 0 else { collector = nil; advance = nil; return }
+        if let collector, !inText || abs(graphics.characterSpace) > 0.1 * graphics.fontSize
+            || !collector.reserveRun(count) {
+            self.collector = nil
+            return
+        }
         var end = start
+        var firstInk: CGFloat?
+        var lastInk = start
         for i in stride(from: 0, to: count, by: strideLength) {
             let code = font.doubleByte ? Int(bytes[i]) * 256 + Int(bytes[i + 1]) : Int(bytes[i])
-            guard let width = font.widths[code] ?? font.defaultWidth else { advance = nil; return }
+            let explicit = font.widths[code]
+            guard let width = explicit ?? font.defaultWidth else { collector = nil; advance = nil; return }
             let word = !font.doubleByte && code == 32 ? graphics.wordSpace : 0
+            if collector != nil, let face = graphics.simpleFont {
+                // Space advances still move the next glyph but do not widen
+                // a selection at either end of the line.
+                if explicit == nil || width <= 0 || face.mapping[code] == nil {
+                    collector = nil
+                    return
+                } else if !face.isSpace(code) {
+                    if firstInk == nil { firstInk = end }
+                    lastInk = end + width / 1000 * graphics.fontSize
+                }
+            }
             end += (width / 1000 * graphics.fontSize + graphics.characterSpace + word) * graphics.scale
         }
         advance = end
         guard graphics.rendering != 3, graphics.rendering != 7 else { return }
         let matrix = line.concatenating(graphics.ctm)
+        if let collector, let face = graphics.simpleFont, let firstInk,
+           !collector.append(bytes, length: count, font: face, matrix: matrix,
+                             size: graphics.fontSize, start: firstInk, end: lastInk) {
+            self.collector = nil
+        }
         let a = upright(CGPoint(x: start, y: graphics.rise).applying(matrix))
         let b = upright(CGPoint(x: end, y: graphics.rise).applying(matrix))
         if a.y.isFinite, abs(a.y - b.y) < 0.7, a.x.isFinite, b.x.isFinite, abs(a.x - b.x) > 0.1 {
-            marks.text.append(.init(x: min(a.x, b.x)..<max(a.x, b.x), baseline: (a.y + b.y) / 2, bold: font.bold))
+            let height = abs(graphics.fontSize) * hypot(matrix.c, matrix.d)
+            let style = HeadingFont(name: font.name, size: (height * 100).rounded() / 100, bold: font.bold)
+            marks.text.append(.init(x: min(a.x, b.x)..<max(a.x, b.x), baseline: (a.y + b.y) / 2, font: style))
         }
     }
 

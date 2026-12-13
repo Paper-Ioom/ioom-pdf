@@ -9,22 +9,35 @@ struct SpatialCharacter {
     let offset: Int
 }
 
-func spatialCharacters(on page: PDFPage, geometry: PageGeometry) -> [SpatialCharacter] {
+func spatialCharacters(on page: PDFPage, geometry: PageGeometry, in region: CGRect? = nil) -> [SpatialCharacter] {
     guard let source = page.string as NSString? else { return [] }
+    let end = min(page.numberOfCharacters, source.length)
+    let visible = region ?? geometry.bounds
+    let ranges: [NSRange]
+    if let region {
+        guard let selection = page.selection(for: geometry.pdfRect(region)) else { return [] }
+        ranges = (0..<selection.numberOfTextRanges(on: page)).map { selection.range(at: $0, on: page) }
+            .sorted { $0.location < $1.location }
+    } else {
+        ranges = [NSRange(location: 0, length: end)]
+    }
     var result: [SpatialCharacter] = []
     var offset = 0
-    let end = min(page.numberOfCharacters, source.length)
-    while offset < end {
-        let cluster = source.rangeOfComposedCharacterSequence(at: offset)
-        let text = source.substring(with: cluster)
-        defer { offset = NSMaxRange(cluster) }
-        guard !text.allSatisfy(\.isWhitespace) else { continue }
-        guard let selected = page.selection(for: cluster) else { continue }
-        let bounds = geometry.upright(selected.bounds(for: page))
-        guard bounds.isFiniteRegion, geometry.bounds.contains(bounds.center) else { continue }
-        let followsSpace = offset > 0 && UnicodeScalar(source.character(at: offset - 1))
-            .map(CharacterSet.whitespaces.contains) == true
-        result.append(SpatialCharacter(text: text, bounds: bounds, followsSpace: followsSpace, offset: offset))
+    for range in ranges where range.location < end {
+        offset = max(offset, range.location)
+        let limit = min(NSMaxRange(range), end)
+        while offset < limit {
+            let cluster = source.rangeOfComposedCharacterSequence(at: offset)
+            let text = source.substring(with: cluster)
+            defer { offset = NSMaxRange(cluster) }
+            guard !text.allSatisfy(\.isWhitespace), let selected = page.selection(for: cluster) else { continue }
+            let bounds = geometry.upright(selected.bounds(for: page))
+            guard bounds.isFiniteRegion, visible.contains(bounds.center) else { continue }
+            let start = cluster.location
+            let followsSpace = start > 0 && UnicodeScalar(source.character(at: start - 1))
+                .map(CharacterSet.whitespaces.contains) == true
+            result.append(SpatialCharacter(text: text, bounds: bounds, followsSpace: followsSpace, offset: start))
+        }
     }
     return result
 }

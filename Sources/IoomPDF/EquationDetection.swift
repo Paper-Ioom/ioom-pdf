@@ -147,6 +147,11 @@ extension PageLayout {
         if margin, let firstWord, proseOpenings.contains(firstWord) { return true }
         if margin, !numbered, sentenceContinuation.firstMatch(in: text,
                 range: NSRange(text.startIndex..., in: text)) != nil { return true }
+        // Two expressions may share a number, with a conjunction on the
+        // second fragment. Uppercase operands in "and lim ABC + DEF" would
+        // otherwise count as prose and suppress the entire display row.
+        if !margin, firstWord == "and", words.count >= 3, mathWords.contains(words[1].lowercased()),
+           words.dropFirst(2).allSatisfy({ $0.count == 1 || $0.allSatisfy(\.isUppercase) }) { return false }
         let meaningful = words.filter { $0.count >= 3 && !mathWords.contains($0.lowercased()) }.count
         if meaningful >= 3, !hasOperator || meaningful >= 4 || margin { return true }
         // Preserve short wrapping tails, for example “formulated as”.

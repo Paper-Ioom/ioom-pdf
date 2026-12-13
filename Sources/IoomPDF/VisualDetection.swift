@@ -7,6 +7,7 @@ private let captionPattern = try! NSRegularExpression(
 )
 private let chineseCaption = try! NSRegularExpression(pattern: #"^(图|表|算法)\s*\d+(?:\.\d+)*[a-z]?(?=\s|[:：]|$)"#,
                                                      options: .caseInsensitive)
+private let unnumberedTableCaption = try! NSRegularExpression(pattern: #"^Table\s*[:：]"#, options: .caseInsensitive)
 private let algorithmPattern = try! NSRegularExpression(
     pattern: #"^Algorithm\s+\d+(?:\.\d+)*\s+(?=\p{Lu})"#
 )
@@ -15,6 +16,7 @@ private let noteLabel = try! NSRegularExpression(pattern: #"^(?:Notes?|Source|�
 private let numberedStep = try! NSRegularExpression(pattern: #"^(\d{1,3}):"#)
 private let followingSection = try! NSRegularExpression(pattern: #"^(?:[A-Z]\.|[0-9]+\.)(?:[0-9]+\.)*\s+\p{Lu}"#)
 private let panelLabel = try! NSRegularExpression(pattern: #"^[（(]([a-z])[）)]\s*\S"#)
+private let fullInkDrawing = NSLock()
 
 private struct Caption {
     let kind: PaperBlock.Kind
@@ -32,20 +34,62 @@ private struct VisualCandidate {
 
 extension PageLayout {
     func findVisuals(geometry: PageGeometry, cellText: ((CGRect) -> String?)?,
-                     characters: ((CGRect) -> [SpatialCharacter])?) throws -> [PaperBlock] {
+                     characters: ((CGRect) -> [SpatialCharacter])?,
+                     tableCharacters: ((CGRect) -> [SpatialCharacter])?, hasContentsTitle: Bool,
+                     marks: () -> PDFTableMarks,
+                     rasterResources: PDFRasterResources? = nil,
+                     analysis: PDFOpaqueMaskAnalysis.Reader? = nil) throws -> [PaperBlock] {
         let matches: [(index: Int, kind: PaperBlock.Kind)] = lines.indices.compactMap { index in
             guard let kind = Self.captionKind(lines[index].text), !continuesProse(at: index) else { return nil }
             return (index: index, kind: kind)
         }
         var visuals: [PaperBlock] = []
-        var tableMarks: PDFTableMarks?
-        if !matches.isEmpty {
-            let starts = Set(matches.map(\.index))
-            let ink = try InkMap(geometry: geometry)
-            let captions = matches.map { caption(at: $0.index, kind: $0.kind, starts: starts) }
+        var equationBlocks: [PaperBlock]?
+        var vectorRules: PDFGridRules?
+        var grids: [TableGrid]?
+        func rules() -> PDFGridRules {
+            if let vectorRules { return vectorRules }
+            let result = PDFGridRules(on: geometry)
+            vectorRules = result
+            return result
+        }
+        func ruledGrids() -> [TableGrid] {
+            if let grids { return grids }
+            let result = TableGrid.ruled(from: rules())
+            grids = result
+            return result
+        }
+        let starts = Set(matches.map(\.index))
+        let captions = matches.map { caption(at: $0.index, kind: $0.kind, starts: starts) }
+        var assigned = Set<Int>()
+        if !captions.isEmpty {
+            let resources = rasterResources ?? PDFRasterResources.estimate(geometry.page)
+            let regional = resources.needsTiledRendering
+            let images = regional && captions.contains(where: { $0.kind == .figure })
+                ? PDFImagePlacements.largeImages(on: geometry) : []
+            var inkGeometry = geometry
+            var canDrawWholePage = false
+            let drawingPage = analysis?.drawingPage(for: geometry)
+            defer { withExtendedLifetime(drawingPage) {} }
+            if let drawingPage, let alternate = try? PageGeometry(reference: drawingPage.page,
+                                                                 index: geometry.page.pageNumber - 1),
+               alternate.size == geometry.size, alternate.pdfToQuartz == geometry.pdfToQuartz {
+                inkGeometry = alternate
+                canDrawWholePage = drawingPage.canDrawWholePage
+            }
+            let ink: InkMap
+            if regional, canDrawWholePage {
+                // Avoid overlapping the native decode buffers of two whole-page draws.
+                ink = try fullInkDrawing.withLock {
+                    try autoreleasepool { try InkMap(geometry: inkGeometry) }
+                }
+            } else {
+                ink = try InkMap(geometry: inkGeometry, regional: regional, imageBounds: images)
+            }
             let captionLines = Set(captions.flatMap(\.indices))
             let candidates = captions.map { caption -> (caption: Caption, regions: [VisualCandidate]) in
-                let regions = visualCandidates(for: caption, ink: ink, captions: captions, captionLines: captionLines)
+                let regions = visualCandidates(for: caption, ink: ink, images: images,
+                                               captions: captions, captionLines: captionLines)
                 if regions.isEmpty, caption.kind == .algorithm,
                    let boxed = boxedAlgorithm(for: caption, ink: ink, captions: captions, cellText: cellText) {
                     return (boxed.caption, [VisualCandidate(bounds: boxed.bounds, score: 0)])
@@ -64,6 +108,11 @@ extension PageLayout {
                 }) else { continue }
                 let caption = group.caption
                 var bounds = found.bounds
+                if caption.kind == .figure, !found.useCropOnly,
+                   let trimmed = separateFigureText(in: bounds, caption: caption, ink: ink, marks: marks) {
+                    bounds = trimmed.frame
+                    if let title = trimmed.title { visuals.append(title) }
+                }
                 if caption.kind == .table, !found.useCropOnly, let rule = ink.horizontalRules(in: bounds).last,
                    rule - bounds.minY > bodyHeight * 2,
                    sourceLines.contains(where: { line in
@@ -80,26 +129,147 @@ extension PageLayout {
                 if let note, note.bounds.minY < bounds.maxY {
                     bounds.size.height = note.bounds.minY - bounds.minY - 1
                 }
-                let table: PaperTable?
-                let textRows: [[String]]?
+                var table: PaperTable?
+                var textRows: [[String]]?
                 if caption.kind == .table, !found.useCropOnly {
-                    table = characters.flatMap { read in
-                        if tableMarks == nil { tableMarks = PDFTableMarks(geometry: geometry) }
-                        return recognizeTable(in: bounds, ink: ink, characters: read(bounds), marks: tableMarks!)
+                    if let characters = tableCharacters ?? characters {
+                        let glyphs = characters(bounds)
+                        table = recognizeTable(in: bounds, ink: ink, characters: glyphs, marks: marks(),
+                                               ruledGrids: ruledGrids)
+                        if table == nil, !glyphs.isEmpty,
+                           let compact = compactCaptionedTable(in: bounds, glyphs: glyphs, rules: rules(), marks: marks()) {
+                            bounds = compact.frame
+                            table = compact.table
+                        }
                     }
                     textRows = table?.rectangularRows ?? cellText.flatMap { simpleTable(in: bounds, ink: ink, cellText: $0) }
-                } else {
-                    table = nil
-                    textRows = nil
                 }
                 let steps = caption.kind == .algorithm
                     ? algorithmLines(in: bounds, readingCharacters: characters) : nil
                 visuals.append(PaperBlock(caption.kind, bounds: bounds, text: caption.text,
                                           captionBounds: caption.bounds, tableRows: textRows,
                                           note: note?.text, noteBounds: note?.bounds, algorithmLines: steps, table: table))
+                if let index = caption.indices.first { assigned.insert(index) }
             }
         }
-        return visuals + equations(outside: visuals)
+        if let tableCharacters, sourceLines.count >= 2 {
+            var occupied = visuals.flatMap { [$0.bounds, $0.noteBounds].compactMap { $0 } }
+                + captions.map(\.bounds)
+            func append(_ grid: TableGrid, glyphs: [SpatialCharacter]? = nil) {
+                let bounds = grid.bounds
+                guard bounds.minY >= topLimit - 2, bounds.maxY <= bottomLimit + 2,
+                      !occupied.contains(where: { bounds.intersection($0).isFiniteRegion }),
+                      sourceLines.lazy.filter({ bounds.contains($0.bounds.center) }).prefix(2).count == 2,
+                      let table = recognizeTable(on: grid, characters: glyphs ?? tableCharacters(bounds), marks: marks)
+                else { return }
+                let caption = nearbyTableCaption(for: bounds, from: captions, assigned: assigned)
+                let note = caption.flatMap { tableNote(near: bounds, caption: $0) }
+                visuals.append(PaperBlock(.table, bounds: bounds, text: caption?.text,
+                                          captionBounds: caption?.bounds, tableRows: table.rectangularRows,
+                                          note: note?.text, noteBounds: note?.bounds, table: table))
+                if let index = caption?.indices.first { assigned.insert(index) }
+                if let note { occupied.append(note.bounds) }
+                occupied.append(bounds)
+            }
+            for grid in ruledGrids() { append(grid) }
+            if !hasContentsTitle {
+                // Numbered equations can also align in columns. Reserve their regions
+                // before searching for borderless tables among the remaining text.
+                let display = equations(outside: visuals)
+                occupied += display.map(\.bounds)
+                for window in alignedTableWindows(excluding: occupied) {
+                    let glyphs = tableCharacters(window).filter { glyph in
+                        !occupied.contains { $0.contains(glyph.bounds.center) }
+                    }
+                    for grid in alignedTableGrids(in: glyphs) { append(grid, glyphs: glyphs) }
+                }
+                equationBlocks = display
+            }
+        }
+        return visuals + (equationBlocks ?? equations(outside: visuals))
+    }
+
+    /// A loose ink band can bridge the whitespace to a title. Only trim its
+    /// outer edge, and only if the remaining ink still supports a figure.
+    private func separateFigureText(in frame: CGRect, caption: Caption, ink: InkMap,
+                                    marks: () -> PDFTableMarks) -> (frame: CGRect, title: PaperBlock?)? {
+        guard frame.height > bodyHeight * 6 else { return nil }
+        let inside = lines.filter { frame.contains($0.bounds.center) }
+        guard !inside.isEmpty else { return nil }
+        var region = frame
+        var title: PaperBlock?
+        if caption.bounds.minY >= frame.maxY {
+            let first = inside[0], a = first.bounds
+            // A short prose sample may have limited the original search to
+            // one side of a centered title. Check the opposite side as well.
+            if split == nil, abs(a.midX - size.width / 2) < bodyHeight,
+               a.minX < frame.minX || a.maxX > frame.maxX {
+                let reflected = frame.offsetBy(dx: 2 * (a.midX - frame.midX), dy: 0)
+                // Allow for optical centering and side bearings before
+                // recomputing the tight ink bounds.
+                region = frame.union(reflected).insetBy(dx: -bodyHeight, dy: 0)
+                    .intersection(CGRect(origin: .zero, size: size))
+            }
+            guard a.minY <= frame.minY + 5, a.height >= bodyHeight * 1.18,
+                  a.width > region.width * 0.47, abs(a.midX - region.midX) < bodyHeight,
+                  first.text.first?.isUppercase == true, first.text.split(separator: " ").count >= 3,
+                  isTitleCandidate(first) else { return nil }
+            var rows = [first]
+            if inside.count > 1 {
+                let b = inside[1].bounds
+                if abs(a.midX - b.midX) < bodyHeight, abs(a.height - b.height) < 1.5,
+                   (0...bodyHeight * 0.65).contains(b.minY - a.maxY) { rows.append(inside[1]) }
+            }
+            let box = rows.reduce(CGRect.null) { $0.union($1.bounds) }
+            // Glyph descenders and raster rounding can extend a few points
+            // past PDFKit's line box. Require a real white gap after that ink.
+            let tolerance = max(3, a.height * 0.22)
+            guard inside.dropFirst(rows.count).first.map({ $0.bounds.minY - box.maxY > bodyHeight }) ?? true,
+                  let start = ink.bands(in: region, joiningGap: 5).first(where: { $0.maxY > box.maxY + tolerance })?.minY,
+                  start > box.maxY + 5, start - box.maxY < bodyHeight * 3 else { return nil }
+            region = region.divided(atDistance: start - region.minY - 2, from: .minYEdge).remainder
+            title = PaperBlock(.heading, bounds: box, text: joinProse(rows), headingLevel: 2)
+        } else {
+            // A numbered section under a chart can also be preceded by the
+            // first paragraph of a new two-column band.
+            guard let heading = inside.last(where: { line in
+                line.bounds.minY > frame.midY && line.bounds.height >= bodyHeight * 0.9
+                    && line.text.first?.isNumber == true && line.text.count >= 14
+                    && line.text.range(of: #"^\d+(?:\.\d+)+\.?\s+\p{Lu}"#, options: .regularExpression) != nil
+            }), marks().dominantFont(in: heading.bounds)?.bold == true else { return nil }
+            var end = heading.bounds.minY
+            if let split, caption.column == nil {
+                let prose = inside.filter { $0.bounds.minY < end && $0.bounds.minY > frame.midY
+                    && $0.bounds.height >= bodyHeight * 0.95 && $0.text.count >= 30 }
+                if prose.contains(where: { $0.bounds.maxX < split }), prose.contains(where: { $0.bounds.minX > split }) {
+                    end = prose.map(\.bounds.minY).min() ?? end
+                }
+            }
+            region.size.height = end - frame.minY - 1
+        }
+        let remaining = ink.bands(in: region, joiningGap: 25)
+        guard region.height > frame.height * 0.5, remaining.count == 1, let band = remaining.first,
+              band.height > region.height * 0.7,
+              ink.hasFigureEvidence(in: band, text: inside.filter { band.contains($0.bounds.center) }) else { return nil }
+        return (band.insetBy(dx: -2, dy: -2).intersection(region), title)
+    }
+
+    private func nearbyTableCaption(for bounds: CGRect, from captions: [Caption], assigned: Set<Int>) -> Caption? {
+        let nearby = captions.compactMap { caption -> (Caption, CGFloat)? in
+            guard caption.kind == .table, let index = caption.indices.first, !assigned.contains(index) else { return nil }
+            let overlap = min(bounds.maxX, caption.bounds.maxX) - max(bounds.minX, caption.bounds.minX)
+            let top = min(bounds.maxY, caption.bounds.maxY)
+            let bottom = max(bounds.minY, caption.bounds.minY)
+            let distance = bottom - top
+            guard overlap >= min(bounds.width, caption.bounds.width) * 0.45,
+                  distance >= 0, distance <= max(22, bodyHeight * 2.4),
+                  !sourceLines.contains(where: { line in
+                      line.bounds.midY > top + 1 && line.bounds.midY < bottom - 1
+                          && line.bounds.midX > bounds.minX && line.bounds.midX < bounds.maxX
+                  }) else { return nil }
+            return (caption, distance)
+        }
+        return nearby.min(by: { $0.1 < $1.1 })?.0
     }
 
     private func tableNote(near bounds: CGRect, caption: Caption) -> TextLine? {
@@ -129,6 +299,16 @@ extension PageLayout {
     }
 
     static func captionKind(_ text: String) -> PaperBlock.Kind? {
+        // All Latin caption labels start with Fi, Ta or Al. Most prose and equation
+        // fragments can skip the regular expressions entirely.
+        let bytes = text.utf8
+        guard let first = bytes.first else { return nil }
+        if first < 128, let second = bytes.dropFirst().first, second < 128 {
+            switch (Unicode.Scalar(first | 32), Unicode.Scalar(second | 32)) {
+            case ("f", "i"), ("t", "a"), ("a", "l"): break
+            default: return nil
+            }
+        }
         let range = NSRange(text.startIndex..., in: text)
         if let match = captionPattern.firstMatch(in: text, range: range)
             ?? chineseCaption.firstMatch(in: text, range: range),
@@ -139,6 +319,7 @@ extension PageLayout {
             default: return .figure
             }
         }
+        if unnumberedTableCaption.firstMatch(in: text, range: range) != nil { return .table }
         return algorithmPattern.firstMatch(in: text, range: range) == nil ? nil : .algorithm
     }
 
@@ -200,7 +381,7 @@ extension PageLayout {
         return Caption(kind: kind, indices: captionIndices, bounds: caption, text: captionText, column: column)
     }
 
-    private func visualCandidates(for tag: Caption, ink: InkMap, captions: [Caption],
+    private func visualCandidates(for tag: Caption, ink: InkMap, images: [CGRect], captions: [Caption],
                                   captionLines: Set<Int>) -> [VisualCandidate] {
         let caption = tag.bounds
         let kind = tag.kind
@@ -300,7 +481,9 @@ extension PageLayout {
                     window.size.height = end - start
                 }
             }
-            let bands = ink.bands(in: window, joiningGap: kind == .figure ? 25 : 13)
+            let imageArea = kind == .figure
+                ? images.reduce(CGRect.null) { $0.union($1.intersection(window)) } : .null
+            let bands = ink.bands(in: window, joiningGap: kind == .figure ? 25 : 13, around: imageArea)
             for band in bands {
                 let distance = above ? edge - band.maxY : band.minY - edge
                 let maxDistance = kind == .figure ? max(46, bodyHeight * 4) : max(32, bodyHeight * 3.3)
@@ -312,16 +495,16 @@ extension PageLayout {
                 guard overlap >= min(12, caption.width / 4) || nearby else { continue }
 
                 let content = sourceLines.filter { band.insetBy(dx: -2, dy: -2).contains($0.bounds.center) }
-                let evidence = ink.evidence(in: band, text: content)
                 switch kind {
                 case .figure:
-                    guard band.height > 18, evidence.graphicPixels >= 65,
-                          evidence.graphicRows >= 5 else { continue }
+                    guard band.height > 18, ink.hasFigureEvidence(in: band, text: content) else { continue }
                 case .table:
+                    let evidence = ink.evidence(in: band, text: content)
                     let cells = content.filter { $0.bounds.width < band.width * 0.63 }
                     guard content.count >= 2,
                           evidence.wideRows >= 1 || (cells.count >= 5 && band.height > 19) else { continue }
                 case .algorithm:
+                    let evidence = ink.evidence(in: band, text: content)
                     let numbered = content.filter {
                         $0.text.range(of: #"^\d+\s*[:.)]"#, options: .regularExpression) != nil
                     }
@@ -472,23 +655,70 @@ extension PageLayout {
 
 }
 
-struct InkMap {
+final class InkMap {
     private let bitmap: CGContext
     private let pixels: UnsafePointer<UInt8>
     private let xScale: CGFloat
     private let yScale: CGFloat
+    private let regionalGeometry: PageGeometry?
+    private let imagePixels: [CGRect]
+    private var painted: [CGRect] = []
 
-    init(geometry: PageGeometry) throws {
+    init(geometry: PageGeometry, regional: Bool = false, imageBounds: [CGRect] = []) throws {
         let dpi = min(72, 72 * 820 / max(geometry.size.width, geometry.size.height))
-        let tileSize = PDFRasterResources.needsTiledRendering(geometry.page) ? (width: 192, height: 96) : nil
-        bitmap = try geometry.bitmap(region: geometry.bounds, dpi: dpi, grayscale: true, tileSize: tileSize)
+        regionalGeometry = regional ? geometry : nil
+        bitmap = try geometry.bitmap(region: geometry.bounds, dpi: dpi, grayscale: true, drawPage: !regional)
         guard let data = bitmap.data else { throw PaperError.renderingFailed }
         pixels = UnsafePointer(data.assumingMemoryBound(to: UInt8.self))
         xScale = CGFloat(bitmap.width) / geometry.size.width
         yScale = CGFloat(bitmap.height) / geometry.size.height
+        let scale = CGAffineTransform(scaleX: xScale, y: yScale)
+        imagePixels = imageBounds.map { $0.applying(scale) }
     }
 
-    func bands(in rect: CGRect, joiningGap: CGFloat) -> [CGRect] {
+    func bands(in rect: CGRect, joiningGap: CGFloat, around images: CGRect = .null) -> [CGRect] {
+        let area = pixelRect(rect)
+        if regionalGeometry != nil, images.isFiniteRegion {
+            let core = pixelRect(images.insetBy(dx: 16, dy: 16)).intersection(area)
+            if core.isFiniteRegion, core.width * core.height >= area.width * area.height / 3 {
+                for edge in Self.subtract(core, from: area) { paint(edge) }
+                var bands = readBands(in: rect, joiningGap: joiningGap)
+                if bridgeGaps(in: core, between: bands, joiningGap: joiningGap) {
+                    bands = readBands(in: rect, joiningGap: joiningGap)
+                }
+                // Unpainted pixels inside an already joined band cannot change its
+                // bounds or merge it with another band.
+                var unverified = [core]
+                for band in bands {
+                    let covered = pixelRect(band)
+                    unverified = unverified.flatMap { Self.subtract(covered, from: $0) }
+                    if unverified.isEmpty { return bands }
+                }
+                for remaining in unverified { paint(remaining) }
+                return readBands(in: rect, joiningGap: joiningGap)
+            }
+        }
+        paint(area)
+        return readBands(in: rect, joiningGap: joiningGap)
+    }
+
+    private func bridgeGaps(in core: CGRect, between bands: [CGRect], joiningGap: CGFloat) -> Bool {
+        let gaps = zip(bands, bands.dropFirst()).flatMap { above, below -> [CGRect] in
+            let length = below.minY - above.maxY
+            guard length <= joiningGap * 3 else { return [] }
+            let pieces = max(2, Int(ceil(length / joiningGap)))
+            return (1..<pieces).compactMap {
+                let y = floor((above.maxY + length * CGFloat($0) / CGFloat(pieces)) * yScale)
+                let strip = CGRect(x: core.minX, y: y - 4, width: core.width, height: 8).intersection(core)
+                return strip.isFiniteRegion ? strip : nil
+            }
+        }
+        guard !gaps.isEmpty, gaps.count <= 4 else { return false }
+        for gap in gaps { paint(gap) }
+        return true
+    }
+
+    private func readBands(in rect: CGRect, joiningGap: CGFloat) -> [CGRect] {
         let rows = pixelRange(rect.minY, rect.maxY, scale: yScale, count: bitmap.height)
         let columns = pixelRange(rect.minX, rect.maxX, scale: xScale, count: bitmap.width)
         var result: [CGRect] = []
@@ -515,6 +745,7 @@ struct InkMap {
     }
 
     func horizontalRules(in rect: CGRect) -> [CGFloat] {
+        paint(pixelRect(rect))
         let rows = pixelRange(rect.minY, rect.maxY, scale: yScale, count: bitmap.height)
         let columns = pixelRange(rect.minX, rect.maxX, scale: xScale, count: bitmap.width)
         return rows.compactMap { y in
@@ -526,6 +757,7 @@ struct InkMap {
     }
 
     func horizontalSegments(in rect: CGRect) -> [CGRect] {
+        paint(pixelRect(rect))
         let rows = pixelRange(rect.minY, rect.maxY, scale: yScale, count: bitmap.height)
         let columns = pixelRange(rect.minX, rect.maxX, scale: xScale, count: bitmap.width)
         let minimum = max(10, Int(14 * xScale))
@@ -551,6 +783,7 @@ struct InkMap {
         var occupied = [Bool](repeating: false, count: columns.count)
         for text in textRows {
             let band = pixelRange(text.minY, text.maxY, scale: yScale, count: bitmap.height)
+            paint(CGRect(x: columns.lowerBound, y: band.lowerBound, width: columns.count, height: band.count))
             for y in band {
                 let row = pixels.advanced(by: y * bitmap.bytesPerRow)
                 var ink = 0
@@ -582,6 +815,21 @@ struct InkMap {
     }
 
     func evidence(in rect: CGRect, text: [TextLine]) -> (graphicPixels: Int, graphicRows: Int, wideRows: Int) {
+        paint(pixelRect(rect))
+        return readEvidence(in: rect, text: text)
+    }
+
+    func hasFigureEvidence(in rect: CGRect, text: [TextLine]) -> Bool {
+        let sample = readEvidence(in: rect, text: text)
+        // White pixels in the unpainted area only reduce the amount of ink seen here.
+        if sample.graphicPixels >= 65, sample.graphicRows >= 5 { return true }
+        guard regionalGeometry != nil else { return false }
+        let complete = evidence(in: rect, text: text)
+        return complete.graphicPixels >= 65 && complete.graphicRows >= 5
+    }
+
+    private func readEvidence(in rect: CGRect, text: [TextLine])
+        -> (graphicPixels: Int, graphicRows: Int, wideRows: Int) {
         let rows = pixelRange(rect.minY, rect.maxY, scale: yScale, count: bitmap.height)
         let columns = pixelRange(rect.minX, rect.maxX, scale: xScale, count: bitmap.width)
         let masks = text.map { line in
@@ -604,6 +852,77 @@ struct InkMap {
             if unmasked > columns.count * 2 / 3 { wideRows += 1 }
         }
         return (graphicPixels, graphicRows, wideRows)
+    }
+
+    private func pixelRect(_ rect: CGRect) -> CGRect {
+        guard rect.isFiniteRegion else { return .null }
+        let rows = pixelRange(rect.minY, rect.maxY, scale: yScale, count: bitmap.height)
+        let columns = pixelRange(rect.minX, rect.maxX, scale: xScale, count: bitmap.width)
+        return CGRect(x: columns.lowerBound, y: rows.lowerBound, width: columns.count, height: rows.count)
+    }
+
+    private func paint(_ region: CGRect) {
+        guard let geometry = regionalGeometry, region.isFiniteRegion else { return }
+        var missing = [region]
+        for prior in painted where region.intersects(prior) {
+            missing = missing.flatMap { Self.subtract(prior, from: $0) }
+            if missing.isEmpty { return }
+        }
+        let canvas = CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height)
+        for area in missing {
+            for tile in tiles(in: area) {
+                autoreleasepool {
+                    bitmap.saveGState()
+                    defer { bitmap.restoreGState() }
+                    bitmap.clip(to: CGRect(x: tile.minX, y: canvas.height - tile.maxY,
+                                           width: tile.width, height: tile.height))
+                    geometry.paintPage(in: canvas, to: bitmap)
+                }
+            }
+        }
+        painted.append(contentsOf: missing)
+    }
+
+    private func tiles(in area: CGRect) -> [CGRect] {
+        if area.height <= 24 { return [area] }
+        if !imagePixels.isEmpty {
+            let images = imagePixels.filter { $0.intersects(area) }.sorted { $0.minY < $1.minY }
+            if images.isEmpty, area.height <= 96 { return [area] }
+            if area.width <= 64, let first = images.first {
+                // Split narrow edge strips between image rows to avoid decoding an
+                // image again for each fixed-height tile crossing its edge.
+                var cuts = [area.minY]
+                var end = first.maxY
+                for image in images.dropFirst() {
+                    let cut = floor((end + image.minY) / 2)
+                    if image.minY > end, cut > area.minY, cut < area.maxY { cuts.append(cut) }
+                    end = max(end, image.maxY)
+                }
+                cuts.append(area.maxY)
+                return zip(cuts, cuts.dropFirst()).flatMap { top, bottom in
+                    stride(from: Int(top), to: Int(bottom), by: 96).map { y in
+                        CGRect(x: area.minX, y: CGFloat(y), width: area.width,
+                               height: min(96, bottom - CGFloat(y)))
+                    }
+                }
+            }
+        }
+        return stride(from: Int(area.minY), to: Int(area.maxY), by: 96).flatMap { y in
+            stride(from: Int(area.minX), to: Int(area.maxX), by: 192).map { x in
+                CGRect(x: x, y: y, width: min(192, Int(area.maxX) - x), height: min(96, Int(area.maxY) - y))
+            }
+        }
+    }
+
+    private static func subtract(_ cut: CGRect, from area: CGRect) -> [CGRect] {
+        let common = area.intersection(cut)
+        guard common.isFiniteRegion else { return [area] }
+        return [
+            CGRect(x: area.minX, y: area.minY, width: area.width, height: common.minY - area.minY),
+            CGRect(x: area.minX, y: common.maxY, width: area.width, height: area.maxY - common.maxY),
+            CGRect(x: area.minX, y: common.minY, width: common.minX - area.minX, height: common.height),
+            CGRect(x: common.maxX, y: common.minY, width: area.maxX - common.maxX, height: common.height),
+        ].filter(\.isFiniteRegion)
     }
 
     private func pixelRange(_ start: CGFloat, _ end: CGFloat, scale: CGFloat, count: Int) -> Range<Int> {

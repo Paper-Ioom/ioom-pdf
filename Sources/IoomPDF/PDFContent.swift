@@ -47,25 +47,41 @@ func pdfHas(_ dictionary: CGPDFDictionaryRef, _ key: String) -> Bool {
     return CGPDFDictionaryGetObject(dictionary, key, &value)
 }
 
-enum PDFRasterResources {
-    static func needsTiledRendering(_ page: CGPDFPage) -> Bool {
-        var node = page.dictionary
-        var ancestors: Set<CGPDFDictionaryRef> = []
-        var pending: [CGPDFDictionaryRef] = []
-        while let current = node, ancestors.insert(current).inserted {
-            if let resources = pdfDictionary(current, "Resources") {
-                pending.append(resources)
-                break
-            }
-            node = pdfDictionary(current, "Parent")
-        }
+func pdfPageResources(_ page: CGPDFPage) -> CGPDFDictionaryRef? {
+    var node = page.dictionary
+    var ancestors: Set<CGPDFDictionaryRef> = []
+    while let current = node, ancestors.insert(current).inserted {
+        if let resources = pdfDictionary(current, "Resources") { return resources }
+        node = pdfDictionary(current, "Parent")
+    }
+    return nil
+}
 
-        // A page of several large images can keep their decoded surfaces resident.
-        // Estimate the decode load from headers alone, at four bytes per pixel.
-        var remainingPixels: CGFloat = 16 * 1024 * 1024
+func pdfOverridesImageColorSpace(_ resources: CGPDFDictionaryRef) -> Bool {
+    guard let spaces = pdfDictionary(resources, "ColorSpace") else { return false }
+    return pdfHas(spaces, "DefaultGray") || pdfHas(spaces, "DefaultRGB")
+}
+
+struct PDFRasterResources: Sendable {
+    let estimatedBytes: Int
+    let needsTiledRendering: Bool
+    let canSimplifySoftMasks: Bool
+
+    var schedulingCost: Int {
+        estimatedBytes >= 64 * 1024 * 1024 ? estimatedBytes : 0
+    }
+
+    static func estimate(_ page: CGPDFPage) -> Self {
+        var pending = pdfPageResources(page).map { [$0] } ?? []
+        var pixels: CGFloat = 0
+        var maskPixels: CGFloat = 0
         var imageCount = 0
+        var hasSoftMasks = false
+        var overridesColor = false
         var seen: Set<CGPDFStreamRef> = []
+        var masks: Set<CGPDFStreamRef> = []
         while let resources = pending.popLast() {
+            overridesColor = overridesColor || pdfOverridesImageColorSpace(resources)
             guard let objects = pdfDictionary(resources, "XObject") else { continue }
             CGPDFDictionaryApplyBlock(objects, { _, object, _ in
                 var value: CGPDFStreamRef?
@@ -78,16 +94,27 @@ enum PDFRasterResources {
                 case "Image":
                     if let width = pdfNumber(dictionary, "Width"), let height = pdfNumber(dictionary, "Height"),
                        width > 0, height > 0 {
-                        remainingPixels -= width * height
+                        pixels += width * height
                         imageCount += 1
+                        hasSoftMasks = hasSoftMasks || pdfHas(dictionary, "SMask")
+                        for key in ["SMask", "Mask"] {
+                            guard let mask = pdfStream(dictionary, key), masks.insert(mask).inserted,
+                                  let info = CGPDFStreamGetDictionary(mask),
+                                  let w = pdfNumber(info, "Width"), let h = pdfNumber(info, "Height"),
+                                  w > 0, h > 0 else { continue }
+                            maskPixels += w * h
+                        }
                     }
                 default: break
                 }
-                return imageCount < 2 || remainingPixels > 0
+                return true
             }, nil)
-            if imageCount >= 2, remainingPixels <= 0 { return true }
         }
-        return false
+        // This estimates relative decode work from headers. The actual working
+        // set depends on the clips, filters and Quartz's reuse of decoded buffers.
+        return Self(estimatedBytes: Int(min(4 * pixels + maskPixels, CGFloat(1 << 48))),
+                    needsTiledRendering: imageCount >= 2 && pixels >= 16 * 1024 * 1024,
+                    canSimplifySoftMasks: hasSoftMasks && !overridesColor)
     }
 }
 

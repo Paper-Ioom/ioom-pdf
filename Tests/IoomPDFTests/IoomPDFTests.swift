@@ -3,9 +3,160 @@ import Foundation
 import ImageIO
 import PDFKit
 import XCTest
+import zlib
 @testable import IoomPDF
 
 final class IoomPDFTests: XCTestCase {
+    private var simpleFont: String {
+        let widths = Array(repeating: "500", count: 95).joined(separator: " ")
+        return """
+        Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [\(widths)]
+        /FontDescriptor << /Type /FontDescriptor /FontName /Helvetica /Flags 32 /Ascent 750
+        /Descent -250 /CapHeight 700 /ItalicAngle 0 /StemV 80 /FontBBox [0 -250 1000 750] >>
+        """
+    }
+
+    func testDirectTextMeasuresVisibleInkAndReusesMarks() throws {
+        let source = "BT /F1 10 Tf 72 720 Td [(Alpha) -250 (Beta )] TJ 0 -14 Td (Next line) Tj ET"
+        try withPDF(contents: [source], fonts: [simpleFont]) { url, _ in
+            let document = try PaperDocument(url: url)
+            let page = try XCTUnwrap(PDFTableMarks.simplePage(document.geometry(at: 0)))
+            XCTAssertEqual(page.lines.map(\.text), ["Alpha Beta", "Next line"])
+            XCTAssertEqual(page.lines.first?.bounds, CGRect(x: 72, y: 72.5, width: 47.5, height: 10))
+            XCTAssertEqual(page.lines.last?.bounds, CGRect(x: 72, y: 86.5, width: 45, height: 10))
+            let first = try XCTUnwrap(page.lines.first)
+            XCTAssertEqual(page.marks.dominantFont(in: first.bounds)?.name, "Helvetica")
+        }
+    }
+
+    func testDirectTextRequiresUnambiguousUnicodeMappings() throws {
+        let source = """
+        1 beginbfchar
+        <01> <00660069>
+        endbfchar
+        1 beginbfrange
+        <41> <43> <0041>
+        endbfrange
+        """
+        let table = try XCTUnwrap(PDFSimpleText.Font.unicodeMap(source))
+        XCTAssertEqual(table[1], "fi")
+        XCTAssertEqual(table[67], "C")
+        XCTAssertNil(table[68])
+        for invalid in ["\n1 beginbfchar\n<41> <0042>\nendbfchar", "\n/Base usecmap",
+                        "\n1 beginbfchar\n<02> <D800>\nendbfchar", "\n1 beginbfrange",
+                        "\n1 beginbfchar\n<FG> <0042>\nendbfchar",
+                        "\n1 beginbfrange\n<11> <10> <0000>\nendbfrange"] {
+            XCTAssertNil(PDFSimpleText.Font.unicodeMap(source + invalid))
+        }
+        let math = try XCTUnwrap(PDFSimpleText.Font.unicodeMap(
+            "2 beginbfchar\r\n<1a> <03C1> % rho\r\n<1E>\t<03D5>\nendbfchar"))
+        XCTAssertEqual(math[26], "ρ")
+        XCTAssertEqual(math[30], "ϕ")
+    }
+
+    func testDirectTextHandlesMixedFontsAndImagePlacements() throws {
+        let image = """
+        << /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>
+        stream
+        A
+        endstream
+        """
+        let text = "BT /F1 10 Tf 50 650 Td (First) Tj /F5 10 Tf [( ) (part)] TJ ET"
+        let small = "q 80 0 0 60 50 400 cm /X1 Do Q"
+        let wide = "q 450 0 0 110 50 160 cm /X1 Do Q"
+        let panels = "BT /F1 10 Tf 50 370 Td [(One) -6000 (Two) -6000 (Three)] TJ ET"
+        let sources = ["\(text) \(small) \(panels)", "\(text) \(wide) \(wide)", "\(text) /X2 Do"]
+        try withPDF(contents: sources, fonts: Array(repeating: simpleFont, count: 5),
+                    extraObjects: [image]) { url, _ in
+            let doc = try PaperDocument(url: url)
+            let page = try XCTUnwrap(PDFTableMarks.simplePage(doc.geometry(at: 0)))
+            XCTAssertEqual(page.lines.map(\.text), ["First part", "One", "Two", "Three"])
+            XCTAssertNil(PDFTableMarks.simplePage(try doc.geometry(at: 1)))
+            XCTAssertNil(PDFTableMarks.simplePage(try doc.geometry(at: 2)))
+        }
+    }
+
+    func testDirectFormPreservesPageNumberAndRejectsClippingOrRecursion() throws {
+        func form(_ operators: String, box: String = "0 0 600 800", objects: String = "") -> String {
+            """
+            << /Type /XObject /Subtype /Form /BBox [\(box)] /Length \(operators.utf8.count)
+            /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /\(simpleFont) >> >>
+            /XObject << \(objects) >> >> >>
+            stream
+            \(operators)
+            endstream
+            """
+        }
+        let footer = "BT /F1 10 Tf 280 36 Td (42) Tj ET"
+        let body = "BT /F1 10 Tf 50 610 Td (Body line) Tj ET"
+        // With three pages and a single font the first extra object is number ten.
+        let objects = [form("/Footer Do", objects: "/Footer 11 0 R"), form(footer),
+                       form(footer, box: "0 0 20 20"), form("/Self Do", objects: "/Self 13 0 R")]
+        try withPDF(contents: ["\(body) /X1 Do", "\(body) /X3 Do", "\(body) /X4 Do"],
+                    fonts: [simpleFont], extraObjects: objects) { url, _ in
+            let doc = try PaperDocument(url: url)
+            let page = try XCTUnwrap(PDFTableMarks.simplePage(doc.geometry(at: 0)))
+            XCTAssertEqual(page.lines.map(\.text), ["Body line", "42"])
+            XCTAssertNil(PDFTableMarks.simplePage(try doc.geometry(at: 1)))
+            XCTAssertNil(PDFTableMarks.simplePage(try doc.geometry(at: 2)))
+        }
+    }
+
+    func testDirectTextUsesExplicitGlyphNamesAndRejectsInlineImages() throws {
+        let font = simpleFont.replacingOccurrences(of: "/WinAnsiEncoding",
+            with: "<< /Differences [65 /fi /n /e] >>")
+        let text = "BT /F1 10 Tf 72 720 Td (ABC) Tj ET"
+        let image = "q 10 0 0 10 72 630 cm BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 00> EI Q"
+        try withPDF(contents: [text, "\(text) \(image)", "\(text) BT /F1 10 Tf 72 660 Td (D) Tj ET"],
+                    fonts: [font]) { url, _ in
+            let doc = try PaperDocument(url: url)
+            let page = try XCTUnwrap(PDFTableMarks.simplePage(doc.geometry(at: 0)))
+            XCTAssertEqual(page.lines.map(\.text), ["fine"])
+            XCTAssertNil(PDFTableMarks.simplePage(try doc.geometry(at: 1)))
+            XCTAssertNil(PDFTableMarks.simplePage(try doc.geometry(at: 2)))
+        }
+    }
+
+    func testLateUnsupportedOperatorInvalidatesEntireDirectPage() throws {
+        let first = "BT /F1 10 Tf 72 720 Td (First line of the page) Tj ET"
+        let suffixes = ["3 Tr (Hidden) Tj", "4 Ts (Exponent) Tj", "0 1 -1 0 72 640 Tm (Rotated) Tj",
+                        "(\\200) Tj", "/Span << /ActualText (Alt) >> BDC (Original) Tj EMC",
+                        "[(Left) -3000 (Right)] TJ", "(Body) Tj 0 3 Td (Raised) Tj"]
+        let pages = suffixes.map { "\(first) BT /F1 10 Tf 72 665 Td \($0) ET" }
+        try withPDF(contents: pages, fonts: [simpleFont]) { url, _ in
+            let document = try PaperDocument(url: url)
+            for i in pages.indices {
+                XCTAssertNil(PDFTableMarks.simplePage(try document.geometry(at: i)), suffixes[i])
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let automatic = try document.parseArticle(options: .init(useOCR: false))
+            let reference = try document.parseArticle(options: .init(useOCR: false, useDirectText: false))
+            XCTAssertEqual(try encoder.encode(automatic), try encoder.encode(reference))
+        }
+    }
+
+    func testMixedDirectAndPDFKitPagesKeepRunningHeadersAndOrder() throws {
+        let pages = (1...14).map { n in
+            let mode = n.isMultiple(of: 3) ? "0 Tr" : ""
+            return """
+            BT /F1 10 Tf 72 765 Td (A Repeated Running Title) Tj ET
+            BT /F1 10 Tf \(mode) 72 680 Td (The body of page \(n) is here.) Tj ET
+            """
+        }
+        try withPDF(contents: pages, fonts: [simpleFont]) { url, _ in
+            let document = try PaperDocument(url: url)
+            XCTAssertNotNil(PDFTableMarks.simplePage(try document.geometry(at: 0)))
+            XCTAssertNil(PDFTableMarks.simplePage(try document.geometry(at: 2)))
+            let serial = try document.parseArticle(options: .init(useOCR: false, maxConcurrentPages: 1))
+            let parallel = try document.parseArticle(options: .init(useOCR: false, maxConcurrentPages: 4))
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            XCTAssertEqual(try encoder.encode(serial), try encoder.encode(parallel))
+            XCTAssertEqual(serial.margins?.filter { $0.kind == .header }.count, pages.count)
+        }
+    }
+
     func testReadingOrderAndFigureExport() throws {
         let source = """
         BT /F1 18 Tf 180 758 Td (A Two Column Paper) Tj ET
@@ -94,6 +245,32 @@ final class IoomPDFTests: XCTestCase {
         }
     }
 
+    func testCenteredHeadingAboveChartIsSeparateFromBothPlotAndCaption() throws {
+        let source = """
+        BT /F1 10 Tf 80 720 Td (The following measurements were taken under the same conditions.) Tj ET
+        BT /F1 10 Tf 80 706 Td (The two series cover the entire observation period.) Tj ET
+        BT /F1 15 Tf 193 666 Td (Daily readings from both stations.) Tj ET
+        0 0.3 1 rg 120 490 372 155 re f
+        1 g BT /F1 10 Tf 162 530 Td (Series A) Tj ET
+        0 g BT /F1 10 Tf 120 475 Td (Figure 1. The temperature comparison.) Tj ET
+        BT /F1 10 Tf 80 438 Td (The next paragraph starts after the complete illustration.) Tj ET
+        """
+        try withPDF(contents: [source]) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let page = try paper.parsePage(at: 0, options: .init(useOCR: false))
+            let title = try XCTUnwrap(page.blocks.first { $0.kind == .heading })
+            let figure = try XCTUnwrap(page.blocks.first { $0.kind == .figure })
+            XCTAssertEqual(title.text, "Daily readings from both stations.")
+            XCTAssertLessThan(title.bounds.maxY, figure.bounds.minY)
+            XCTAssertTrue(figure.bounds.contains(CGRect(x: 120, y: 155, width: 372, height: 155)))
+            XCTAssertLessThan(figure.bounds.maxY, try XCTUnwrap(figure.captionBounds).minY)
+            XCTAssertFalse(page.blocks.contains { $0.text == "Series A" })
+            let article = try paper.parseArticle(options: .init(useOCR: false))
+            XCTAssertNil(article.frontMatter?.title)
+            XCTAssertEqual(article.sections?.compactMap { $0.heading?.text }, [title.text!])
+        }
+    }
+
     func testReadingBandsCanUseDifferentGuttersAboveAndBelowSpanningContent() throws {
         let size = CGSize(width: 600, height: 800)
         func column(_ name: String, x: CGFloat, y: CGFloat, width: CGFloat) throws -> [TextLine] {
@@ -169,6 +346,12 @@ final class IoomPDFTests: XCTestCase {
         try withPDF(contents: [source], extraObjects: [image, mask, form]) { input, directory in
             let paper = try PaperDocument(url: input)
             let geometry = try paper.geometry(at: 0)
+            let resources = PDFRasterResources.estimate(geometry.page)
+            // The form references the same RGB object as the page. The mask also
+            // appears as an image resource in this fixture.
+            XCTAssertEqual(resources.estimatedBytes, 36)
+            XCTAssertEqual(resources.schedulingCost, 0)
+            XCTAssertFalse(resources.needsTiledRendering)
             let region = CGRect(x: 90, y: 175, width: 200, height: 195)
             let full = try geometry.bitmap(region: region, dpi: 72, grayscale: true)
             let tiled = try geometry.bitmap(region: region, dpi: 72, grayscale: true, tileSize: (47, 43))
@@ -209,7 +392,11 @@ final class IoomPDFTests: XCTestCase {
         stream
         \(pixels)endstream
         """
-        try withPDF(contents: [""], extraObjects: [image]) { input, _ in
+        let source = "q 120 0 0 80 57 300 cm /X1 Do Q"
+        try withPDF(contents: [source], extraObjects: [image]) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let placement = PDFImagePlacements.largeImages(on: try paper.geometry(at: 0))
+            XCTAssertEqual(placement, [CGRect(x: 57, y: 420, width: 120, height: 80)])
             let document = try XCTUnwrap(CGPDFDocument(input as CFURL))
             let page = try XCTUnwrap(document.page(at: 1))
             let content = CGPDFContentStreamCreateWithPage(page)
@@ -227,6 +414,144 @@ final class IoomPDFTests: XCTestCase {
             XCTAssertEqual(bytes[0], 0x3F)
             XCTAssertEqual(bytes[count - 1], 0xA2)
             withExtendedLifetime(document) {}
+        }
+    }
+
+    func testOpaqueMaskAnalysisPreservesTransparentImagesAndSourceDrawing() throws {
+        let count = 1_000_000
+        func deflate(_ bytes: Data) throws -> Data {
+            var length = compressBound(uLong(bytes.count))
+            var compressed = Data(count: Int(length))
+            let status = bytes.withUnsafeBytes { source in
+                compressed.withUnsafeMutableBytes { target in
+                    compress2(target.bindMemory(to: UInt8.self).baseAddress, &length,
+                              source.bindMemory(to: UInt8.self).baseAddress, uLong(bytes.count), Z_BEST_SPEED)
+                }
+            }
+            XCTAssertEqual(status, Z_OK)
+            return Data(compressed.prefix(Int(length)))
+        }
+        var colors = Data(count: count * 3)
+        colors.withUnsafeMutableBytes { raw in
+            let pixels = raw.bindMemory(to: UInt8.self)
+            for y in 0..<1000 {
+                for x in 0..<1000 {
+                    let offset = (y * 1000 + x) * 3
+                    pixels[offset] = UInt8(truncatingIfNeeded: (x / 9) * 13)
+                    pixels[offset + 1] = UInt8(truncatingIfNeeded: (y / 11) * 17)
+                    pixels[offset + 2] = 42
+                }
+            }
+        }
+        let color = try deflate(colors)
+        let opaque = try deflate(Data(repeating: 255, count: count))
+        var alpha = Data(repeating: 255, count: count)
+        alpha.resetBytes(in: 0..<(count / 2))
+        let translucent = try deflate(alpha)
+
+        let payloads = [color, opaque, color, translucent]
+        let labels = zip(["a", "b", "c", "d"], payloads).map { String(repeating: $0, count: $1.count) }
+        let properties = ["/DeviceRGB /SMask 7 0 R", "/DeviceGray", "/DeviceRGB /SMask 9 0 R", "/DeviceGray"]
+        let objects = zip(labels, properties).map { label, property in
+            """
+            << /Type /XObject /Subtype /Image /Width 1000 /Height 1000 /BitsPerComponent 8
+               /ColorSpace \(property) /Filter /FlateDecode /Length \(label.utf8.count) >>
+            stream
+            \(label)
+            endstream
+            """
+        }
+        let content = """
+        q 155.5 0 0 134.8 55.307 415.117 cm /X1 Do Q
+        q 155.5 0 0 134.8 230.1 415.1 cm /X3 Do Q
+        BT /F1 10 Tf 63 500 Td (Text over the first image.) Tj ET
+        BT /F1 10 Tf 55 370 Td (Literal /SMask 7 0 R inside page text.) Tj ET
+        """
+        try withPDF(contents: [content], extraObjects: objects) { input, _ in
+            var bytes = try Data(contentsOf: input)
+            for (label, payload) in zip(labels, payloads) {
+                let range = try XCTUnwrap(bytes.range(of: Data(label.utf8)))
+                bytes.replaceSubrange(range, with: payload)
+            }
+            try bytes.write(to: input)
+            let provider = try XCTUnwrap(CGDataProvider(data: bytes as CFData))
+            let original = try XCTUnwrap(CGPDFDocument(provider))
+            let analysis = try XCTUnwrap(PDFOpaqueMaskAnalysis.prepare(data: bytes, original: original, pages: [1]))
+            let alternate = try XCTUnwrap(analysis.open())
+            let before = try XCTUnwrap(original.page(at: 1))
+            let after = try XCTUnwrap(alternate.page(at: 1))
+
+            func hasMask(_ page: CGPDFPage, _ name: String) throws -> Bool {
+                let resources = try XCTUnwrap(pdfPageResources(page))
+                let images = try XCTUnwrap(pdfDictionary(resources, "XObject"))
+                let image = try XCTUnwrap(pdfStream(images, name))
+                let dictionary = try XCTUnwrap(CGPDFStreamGetDictionary(image))
+                return pdfHas(dictionary, "SMask")
+            }
+            XCTAssertTrue(try hasMask(before, "X1"))
+            XCTAssertFalse(try hasMask(after, "X1"))
+            XCTAssertTrue(try hasMask(after, "X3"))
+
+            let oldGeometry = try PageGeometry(reference: before, index: 0)
+            let newGeometry = try PageGeometry(reference: after, index: 0)
+            let originalBitmap = try oldGeometry.bitmap(region: oldGeometry.bounds, dpi: 72, grayscale: true)
+            let analysisBitmap = try newGeometry.bitmap(region: newGeometry.bounds, dpi: 72, grayscale: true)
+            let originalPixels = try XCTUnwrap(originalBitmap.data)
+            let analysisPixels = try XCTUnwrap(analysisBitmap.data)
+            XCTAssertEqual(originalBitmap.bytesPerRow, analysisBitmap.bytesPerRow)
+            XCTAssertEqual(memcmp(originalPixels, analysisPixels, originalBitmap.bytesPerRow * originalBitmap.height), 0)
+
+            let reader = try XCTUnwrap(analysis.reader())
+            let cached = try XCTUnwrap(reader.drawingPage(for: oldGeometry))
+            XCTAssertTrue(cached.canDrawWholePage)
+            let cachedResources = try XCTUnwrap(pdfPageResources(cached.page))
+            let cachedObjects = try XCTUnwrap(pdfDictionary(cachedResources, "XObject"))
+            let cachedFirst = try XCTUnwrap(pdfStream(cachedObjects, "X1"))
+            XCTAssertEqual(pdfName(CGPDFStreamGetDictionary(cachedFirst), "Subtype"), "Form")
+            XCTAssertTrue(try hasMask(cached.page, "X3"))
+            let cachedGeometry = try PageGeometry(reference: cached.page, index: 0)
+            let cachedBitmap = try cachedGeometry.bitmap(region: cachedGeometry.bounds, dpi: 72, grayscale: true)
+            let cachedPixels = try XCTUnwrap(cachedBitmap.data)
+            let stride = originalBitmap.bytesPerRow
+            XCTAssertEqual(cachedBitmap.bytesPerRow, stride)
+            XCTAssertEqual(memcmp(originalPixels, cachedPixels, stride * originalBitmap.height), 0)
+            let tiles = (width: 128, height: 160)
+            let tiled = try cachedGeometry.bitmap(region: cachedGeometry.bounds, dpi: 72, grayscale: true,
+                                                 tileSize: tiles)
+            let tiledPixels = try XCTUnwrap(tiled.data)
+            XCTAssertEqual(tiled.bytesPerRow, stride)
+            XCTAssertEqual(memcmp(originalPixels, tiledPixels, stride * originalBitmap.height), 0)
+            XCTAssertEqual(try Data(contentsOf: input), bytes)
+        }
+    }
+
+    func testRegionalInkVerifiesFigureEdgesAndPaintsUnresolvedInterior() throws {
+        let continuous = """
+        0 g 95 550 5 178 re f 280 550 6 178 re f 117 677 155 3 re f
+        """
+        let interrupted = """
+        0 g 95 700 5 28 re f 280 700 6 28 re f
+        95 550 5 45 re f 280 550 6 45 re f 125 635 130 26 re f
+        """
+        try withPDF(contents: [continuous, interrupted]) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let image = CGRect(x: 90, y: 70, width: 200, height: 190)
+            let search = CGRect(x: 90, y: 65, width: 200, height: 205)
+            let rule = CGRect(x: 118, y: 118, width: 150, height: 8)
+            for index in 0..<2 {
+                let geometry = try paper.geometry(at: index)
+                let full = try InkMap(geometry: geometry)
+                let regional = try InkMap(geometry: geometry, regional: true, imageBounds: [image])
+                let exact = full.bands(in: search, joiningGap: 25)
+                XCTAssertEqual(exact.count, index == 0 ? 1 : 3)
+                XCTAssertEqual(regional.bands(in: search, joiningGap: 25, around: image), exact)
+                if index == 0 {
+                    XCTAssertTrue(regional.hasFigureEvidence(in: try XCTUnwrap(exact.first), text: []))
+                    let expectedRules = full.horizontalRules(in: rule)
+                    XCTAssertFalse(expectedRules.isEmpty)
+                    XCTAssertEqual(regional.horizontalRules(in: rule), expectedRules)
+                }
+            }
         }
     }
 
@@ -273,6 +598,63 @@ final class IoomPDFTests: XCTestCase {
                 XCTAssertGreaterThan(pixel[2], 230)
             }
             XCTAssertThrowsError(try paper.parsePage(at: -1))
+        }
+    }
+
+    func testTableFontIndexPreservesSourceOrderForEquidistantBaselines() throws {
+        // PDF drawing order is the reverse of the vertical sort order.
+        let source = """
+        BT /F2 10 Tf 110 699 Td (Bold) Tj ET
+        BT /F1 10 Tf 110 701 Td (Plain) Tj ET
+        BT /F1 10 Tf 200 700 Td (Other) Tj ET
+        """
+        try withPDF(contents: [source], fonts: ["Helvetica", "Helvetica-Bold"]) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let marks = PDFTableMarks(geometry: try paper.geometry(at: 0))
+            func glyph(_ baseline: CGFloat) -> SpatialCharacter {
+                SpatialCharacter(text: "B", bounds: CGRect(x: 110, y: baseline - 8, width: 4, height: 10),
+                                 followsSpace: false, offset: 0)
+            }
+            XCTAssertTrue(marks.bold(glyph(100)))
+            XCTAssertFalse(marks.bold(glyph(99)))
+            XCTAssertTrue(marks.bold(glyph(101)))
+            XCTAssertFalse(marks.bold(glyph(104)))
+        }
+    }
+
+    func testSampledTablesAndRegularPagesMatchSerialExport() throws {
+        let contents = (1...19).map { i in
+            let table = i.isMultiple(of: 2) ? """
+            BT /F1 10 Tf 100 636 Td (Table \(i). Summary of observations.) Tj ET
+            0 G 0.6 w 100 620 m 422 620 l S
+            BT /F1 10 Tf 108 607 Td (Method) Tj ET
+            BT /F1 10 Tf 220 607 Td (Score) Tj ET
+            100 600 m 422 600 l S
+            BT /F1 10 Tf 108 586 Td (Sample) Tj ET
+            BT /F2 10 Tf 220 586 Td (\(i).5) Tj ET
+            100 575 m 422 575 l S
+            """ : ""
+            return """
+            BT /F1 8 Tf 80 758 Td (Repeated publication title) Tj ET
+            BT /F1 10 Tf 80 691 Td (The source page for this observation is page \(i).) Tj ET
+            \(table)
+            """
+        }
+        try withPDF(contents: contents, fonts: ["Helvetica", "Helvetica-Bold"]) { input, _ in
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            func export(_ workers: Int?) throws -> Data {
+                let paper = try PaperDocument(url: input)
+                let article = try paper.parseArticle(options: .init(useOCR: false, maxConcurrentPages: workers))
+                XCTAssertEqual(article.pageCount, contents.count)
+                let tables = (article.sections ?? []).flatMap { $0.blocks ?? [] }.compactMap { $0.block.table }
+                XCTAssertEqual(tables.count, 9)
+                return try encoder.encode(article)
+            }
+            let serial = try export(1)
+            for workers: Int? in [2, 4, nil, 8, nil] {
+                XCTAssertEqual(try export(workers), serial)
+            }
         }
     }
 
@@ -367,6 +749,68 @@ final class IoomPDFTests: XCTestCase {
         }
     }
 
+    func testCaptionedTableResolvesWrappedCellsAndBlankWorksheet() throws {
+        let ruled = """
+        BT /F1 10 Tf 100 749 Td (Table 1. Results by region.) Tj ET
+        0 G 0.7 w 100 733 m 330 733 l 100 710 m 330 710 l 100 673 m 330 673 l 100 647 m 330 647 l S
+        100 647 m 100 733 l 225 647 m 225 733 l 330 647 m 330 733 l S
+        BT /F2 10 Tf 108 719 Td (Region) Tj ET
+        BT /F2 10 Tf 235 719 Td (Total) Tj ET
+        BT /F1 10 Tf 108 696 Td (Western) Tj ET
+        BT /F1 10 Tf 108 683 Td (districts) Tj ET
+        BT /F1 10 Tf 235 688 Td (14) Tj ET
+        BT /F1 10 Tf 108 656 Td (South) Tj ET
+        BT /F1 10 Tf 235 656 Td (18) Tj ET
+        """
+        let worksheet = """
+        BT /F1 10 Tf 100 749 Td (Table 2. Sample worksheet.) Tj ET
+        0 G 0.7 w 100 732 m 330 732 l 100 652 m 330 652 l S
+        BT /F2 10 Tf 106 719 Td (Site) Tj ET
+        BT /F2 10 Tf 175 719 Td (Observed depth) Tj ET
+        BT /F1 10 Tf 106 700 Td (Maple) Tj ET
+        BT /F1 10 Tf 106 681 Td (Cedar) Tj ET
+        BT /F1 10 Tf 106 662 Td (Aspen) Tj ET
+        """
+        try withPDF(contents: [ruled, worksheet], fonts: ["Helvetica", "Helvetica-Bold"]) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let wrapped = try XCTUnwrap(paper.parsePage(at: 0).blocks.first { $0.kind == .table })
+            XCTAssertEqual(wrapped.text, "Table 1. Results by region.")
+            XCTAssertEqual(wrapped.tableRows, [["Region", "Total"], ["Western districts", "14"], ["South", "18"]])
+            let blank = try XCTUnwrap(paper.parsePage(at: 1).blocks.first { $0.kind == .table })
+            XCTAssertEqual(blank.tableRows, [["Site", "Observed depth"], ["Maple", ""], ["Cedar", ""], ["Aspen", ""]])
+            XCTAssertEqual(blank.table?.rows[0].cells[1].runs.first?.isBold, true)
+        }
+    }
+
+    func testRuledGroupsPreserveAlignedMetricColumns() throws {
+        let source = """
+        BT /F1 10 Tf 100 746 Td (Table 1. Regional measurements.) Tj ET
+        0 G 0.7 w 100 730 m 355 730 l 100 710 m 355 710 l 100 664 m 355 664 l S
+        100 664 m 100 730 l 194 664 m 194 730 l 355 664 m 355 730 l S
+        BT /F2 10 Tf 108 718 Td (Region) Tj ET
+        BT /F2 10 Tf 205 718 Td (Mean) Tj ET
+        BT /F2 10 Tf 252 718 Td (SD) Tj ET
+        BT /F2 10 Tf 302 718 Td (Range) Tj ET
+        BT /F1 10 Tf 108 697 Td (North) Tj ET
+        BT /F1 10 Tf 205 697 Td (24.0) Tj ET
+        BT /F1 10 Tf 252 697 Td (3.1) Tj ET
+        BT /F1 10 Tf 302 697 Td (7.4) Tj ET
+        BT /F1 10 Tf 108 678 Td (South) Tj ET
+        BT /F1 10 Tf 205 678 Td (18.6) Tj ET
+        BT /F1 10 Tf 252 678 Td (2.5) Tj ET
+        BT /F1 10 Tf 302 678 Td (5.3) Tj ET
+        """
+        let allColumnsRuled = source + "\n243 664 m 243 730 l 290 664 m 290 730 l S"
+        try withPDF(contents: [source, allColumnsRuled], fonts: ["Helvetica", "Helvetica-Bold"]) { input, _ in
+            let paper = try PaperDocument(url: input)
+            for index in 0..<2 {
+                let table = try XCTUnwrap(paper.parsePage(at: index).blocks.first { $0.kind == .table })
+                XCTAssertEqual(table.tableRows, [["Region", "Mean", "SD", "Range"],
+                                                 ["North", "24.0", "3.1", "7.4"], ["South", "18.6", "2.5", "5.3"]])
+            }
+        }
+    }
+
     func testGroupedTableHeaderAndEmptyCell() throws {
         let source = """
         BT /F1 10 Tf 100 736 Td (Table 1. Scores across two runs.) Tj ET
@@ -408,6 +852,236 @@ final class IoomPDFTests: XCTestCase {
             let markdown = try String(contentsOf: output, encoding: .utf8)
             XCTAssertTrue(markdown.contains("<th colspan=\"2\">Run A</th>"))
             XCTAssertTrue(markdown.contains("<td>30</td><td></td><td>32</td>"))
+        }
+    }
+
+    func testGridFindsAnUncaptionedTableAfterTheCaptionedTable() throws {
+        let source = """
+        BT /F1 10 Tf 100 750 Td (Table 1. Captioned measurements.) Tj ET
+        0 G 100 733 m 330 733 l S
+        BT /F1 10 Tf 108 722 Td (Name) Tj ET
+        BT /F1 10 Tf 240 722 Td (Value) Tj ET
+        100 716 m 330 716 l S
+        BT /F1 10 Tf 108 703 Td (Alpha) Tj ET
+        BT /F1 10 Tf 240 703 Td (11) Tj ET
+        BT /F1 10 Tf 108 688 Td (Beta) Tj ET
+        BT /F1 10 Tf 240 688 Td (12) Tj ET
+        100 680 m 330 680 l S
+        BT /F1 10 Tf 100 647 Td (This paragraph separates the tables and belongs to the main text.) Tj ET
+        100 598 m 330 598 l 100 574 m 330 574 l 100 542 m 330 542 l S
+        100 521 m 330 521 l S
+        100 521 0.55 77 re 226 521 0.55 77 re 329.45 521 0.55 77 re f
+        BT /F2 10 Tf 108 583 Td (Method) Tj ET
+        BT /F2 10 Tf 236 583 Td (Outcome) Tj ET
+        BT /F1 10 Tf 108 561 Td (First line) Tj ET
+        BT /F1 10 Tf 108 549 Td (second line) Tj ET
+        BT /F1 10 Tf 236 560 Td (99.4) Tj ET
+        BT /F1 10 Tf 108 529 Td (Next result) Tj ET
+        BT /F1 10 Tf 236 529 Td (97.2) Tj ET
+        BT /F1 10 Tf 100 490 Td (This prose comes after the table in the original reading order.) Tj ET
+        """
+        try withPDF(contents: [source], fonts: ["Helvetica", "Helvetica-Bold"]) { input, directory in
+            let paper = try PaperDocument(url: input)
+            let blocks = try paper.parsePage(at: 0).blocks
+            let tables = blocks.filter { $0.kind == .table }
+            XCTAssertEqual(tables.count, 2)
+            XCTAssertEqual(tables.first?.text, "Table 1. Captioned measurements.")
+            XCTAssertEqual(tables.first?.tableRows, [["Name", "Value"], ["Alpha", "11"], ["Beta", "12"]])
+            let continuation = try XCTUnwrap(tables.last)
+            XCTAssertNil(continuation.captionBounds)
+            XCTAssertNil(continuation.text)
+            XCTAssertEqual(continuation.tableRows, [["Method", "Outcome"], ["First line second line", "99.4"],
+                                                    ["Next result", "97.2"]])
+            XCTAssertEqual(continuation.table?.rows.first?.cells.first?.runs.first?.isBold, true)
+            XCTAssertTrue(blocks.contains { $0.kind == .paragraph && $0.text?.hasPrefix("This prose comes after") == true })
+            let output = directory.appendingPathComponent("continuation.md")
+            try paper.exportMarkdown(to: output)
+            let markdown = try String(contentsOf: output, encoding: .utf8)
+            XCTAssertEqual(markdown.components(separatedBy: "First line second line").count, 2)
+        }
+    }
+
+    func testCaptionedThreeRuleTablesAllowASingleColumnOrDataRow() throws {
+        let source = """
+        BT /F1 10 Tf 100 745 Td (The following lists summarize the two trials.) Tj ET
+        0 G 0.7 w 100 723 m 260 723 l S 100 705 m 260 705 l S 100 656 m 260 656 l S
+        BT /F2 10 Tf 106 711 Td (Method) Tj ET
+        BT /F1 10 Tf 106 691 Td (Maple) Tj ET
+        BT /F1 10 Tf 106 678 Td (Cedar) Tj ET
+        BT /F1 10 Tf 106 665 Td (Aspen) Tj ET
+        BT /F1 10 Tf 100 641 Td (Table 4: Included methods.) Tj ET
+        100 607 m 285 607 l S 100 589 m 285 589 l S 100 573 m 285 573 l S
+        BT /F2 10 Tf 106 595 Td (Maple) Tj ET
+        BT /F2 10 Tf 172 595 Td (Cedar) Tj ET
+        BT /F2 10 Tf 237 595 Td (Aspen) Tj ET
+        BT /F1 10 Tf 110 579 Td (0.48) Tj ET
+        BT /F1 10 Tf 176 579 Td (0.61) Tj ET
+        BT /F1 10 Tf 241 579 Td (0.74) Tj ET
+        BT /F1 10 Tf 100 556 Td (Table 5: Performance by method.) Tj ET
+        BT /F1 10 Tf 100 519 Td (The paragraph after both tables remains in the article.) Tj ET
+        """
+        try withPDF(contents: [source], fonts: ["Helvetica", "Helvetica-Bold"]) { input, _ in
+            let page = try PaperDocument(url: input).parsePage(at: 0)
+            let tables = page.blocks.filter { $0.kind == .table }
+            XCTAssertEqual(tables.compactMap(\.text), ["Table 4: Included methods.", "Table 5: Performance by method."])
+            XCTAssertEqual(tables.first?.tableRows, [["Method"], ["Maple"], ["Cedar"], ["Aspen"]])
+            XCTAssertEqual(tables.last?.tableRows, [["Maple", "Cedar", "Aspen"], ["0.48", "0.61", "0.74"]])
+            XCTAssertEqual(tables.last?.table?.rows.first?.cells.first?.runs.first?.isBold, true)
+            XCTAssertTrue(page.blocks.contains { $0.kind == .paragraph && $0.text?.hasPrefix("The paragraph after") == true })
+        }
+    }
+
+    func testAlignedTableDoesNotConsumeTwoColumnProse() throws {
+        let source = """
+        BT /F1 10 Tf 100 714 Td (Method) Tj ET
+        BT /F1 10 Tf 288 714 Td (Score) Tj ET
+        BT /F1 10 Tf 100 698 Td (Alpha) Tj ET
+        BT /F1 10 Tf 288 698 Td (31.8) Tj ET
+        BT /F1 10 Tf 100 682 Td (Beta) Tj ET
+        BT /F1 10 Tf 288 682 Td (26.4) Tj ET
+        BT /F1 10 Tf 100 666 Td (Gamma) Tj ET
+        BT /F1 10 Tf 288 666 Td (21.1) Tj ET
+        BT /F1 10 Tf 70 552 Td (The first column discusses observations) Tj ET
+        BT /F1 10 Tf 340 552 Td (The second column provides a different) Tj ET
+        BT /F1 10 Tf 70 538 Td (that were recorded during the experiment) Tj ET
+        BT /F1 10 Tf 340 538 Td (account of the observations reconstructed) Tj ET
+        BT /F1 10 Tf 70 524 Td (with careful attention to the measurement) Tj ET
+        BT /F1 10 Tf 340 524 Td (by a group that examined the same material) Tj ET
+        BT /F1 10 Tf 70 510 Td (conditions described elsewhere in this paper.) Tj ET
+        BT /F1 10 Tf 340 510 Td (under somewhat different assumptions.) Tj ET
+        """
+        try withPDF(contents: [source]) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let blocks = try paper.parsePage(at: 0).blocks
+            let tables = blocks.filter { $0.kind == .table }
+            XCTAssertEqual(tables.count, 1)
+            XCTAssertEqual(tables.first?.tableRows, [["Method", "Score"], ["Alpha", "31.8"], ["Beta", "26.4"],
+                                                   ["Gamma", "21.1"]])
+            XCTAssertNil(tables.first?.captionBounds)
+            let body = blocks.filter { $0.kind == .paragraph }.compactMap(\.text).joined(separator: " ")
+            XCTAssertTrue(body.contains("The first column discusses observations"))
+            XCTAssertTrue(body.contains("The second column provides a different"))
+        }
+    }
+
+    func testUnnumberedTableCaptionSurvivesFrontMatter() throws {
+        let source = """
+        BT /F2 17 Tf 185 741 Td (Table: Measurements) Tj ET
+        0 G 180 724 m 370 724 l S
+        BT /F1 9 Tf 186 712 Td (Method) Tj ET
+        BT /F1 9 Tf 318 712 Td (Score) Tj ET
+        180 705 m 370 705 l S
+        BT /F1 9 Tf 186 695 Td (Alpha) Tj ET
+        BT /F1 9 Tf 318 695 Td (13) Tj ET
+        BT /F1 9 Tf 186 683 Td (Beta) Tj ET
+        BT /F1 9 Tf 318 683 Td (21) Tj ET
+        180 677 m 370 677 l S
+        BT /F1 9 Tf 175 652 Td (The reported measurements were independently reproduced.) Tj ET
+        """
+        try withPDF(contents: [source], fonts: ["Helvetica", "Helvetica-Bold"]) { input, _ in
+            let article = try PaperDocument(url: input).parseArticle()
+            let tables = (article.sections ?? []).flatMap { $0.blocks ?? [] }.map(\.block).filter { $0.kind == .table }
+            XCTAssertNil(article.frontMatter?.title)
+            XCTAssertEqual(tables.count, 1)
+            XCTAssertEqual(tables.first?.text, "Table: Measurements")
+            XCTAssertEqual(tables.first?.tableRows, [["Method", "Score"], ["Alpha", "13"], ["Beta", "21"]])
+        }
+    }
+
+    func testTallOuterRowNeedsTwoMatchingDividerEnds() throws {
+        var rules = PDFGridRules()
+        rules.horizontal = [100, 190, 290].map { .init(position: $0, span: 20...410) }
+        rules.vertical = [.init(position: 110, span: 100...410), .init(position: 280, span: 100...412)]
+        let closed = try XCTUnwrap(TableGrid.ruled(from: rules).first)
+        XCTAssertEqual(closed.rows, [100, 190, 290, 411])
+        rules.vertical[1].span = 100...435
+        let open = try XCTUnwrap(TableGrid.ruled(from: rules).first)
+        XCTAssertEqual(open.rows, [100, 190, 290])
+    }
+
+    func testSingleColumnTableRequiresClosedRowBands() throws {
+        let source = """
+        0 G 0.75 w 95 590 270 80 re S
+        95 650 m 365 650 l S 95 630 m 365 630 l S 95 610 m 365 610 l S
+        BT /F1 10 Tf 102 657 Td (Competency) Tj ET
+        BT /F1 10 Tf 102 637 Td (Reading) Tj ET
+        BT /F1 10 Tf 102 617 Td (Listening) Tj ET
+        BT /F1 10 Tf 102 597 Td (Speaking) Tj ET
+        BT /F1 10 Tf 102 550 Td (Unframed list) Tj ET
+        BT /F1 10 Tf 102 530 Td (Pencil) Tj ET
+        BT /F1 10 Tf 102 510 Td (Eraser) Tj ET
+        BT /F1 10 Tf 102 490 Td (Paper) Tj ET
+        """
+        try withPDF(contents: [source]) { input, _ in
+            let blocks = try PaperDocument(url: input).parsePage(at: 0).blocks
+            let tables = blocks.filter { $0.kind == .table }
+            XCTAssertEqual(tables.count, 1)
+            XCTAssertEqual(tables.first?.tableRows, [["Competency"], ["Reading"], ["Listening"], ["Speaking"]])
+            XCTAssertTrue(blocks.contains { $0.kind != .table && $0.text?.contains("Eraser") == true })
+        }
+    }
+
+    func testAlignedNumericSeriesPreservesInteriorBlanks() throws {
+        let source = """
+        BT /F1 10 Tf 120 650 Td (Year) Tj ET
+        BT /F1 10 Tf 230 650 Td (Short) Tj ET
+        BT /F1 10 Tf 340 650 Td (Long) Tj ET
+        BT /F1 10 Tf 120 635 Td (1) Tj ET
+        BT /F1 10 Tf 230 635 Td (10.1) Tj ET
+        BT /F1 10 Tf 340 635 Td (40.2) Tj ET
+        BT /F1 10 Tf 120 620 Td (2) Tj ET
+        BT /F1 10 Tf 230 620 Td (11.2) Tj ET
+        BT /F1 10 Tf 340 620 Td (41.3) Tj ET
+        BT /F1 10 Tf 120 605 Td (3) Tj ET
+        BT /F1 10 Tf 230 605 Td (12.3) Tj ET
+        BT /F1 10 Tf 340 605 Td (42.4) Tj ET
+        BT /F1 10 Tf 120 590 Td (4) Tj ET
+        BT /F1 10 Tf 340 590 Td (43.5) Tj ET
+        BT /F1 10 Tf 120 575 Td (5) Tj ET
+        BT /F1 10 Tf 340 575 Td (44.6) Tj ET
+        BT /F1 10 Tf 120 536 Td (Observations ended after the fifth year.) Tj ET
+        """
+        try withPDF(contents: [source]) { input, _ in
+            let blocks = try PaperDocument(url: input).parsePage(at: 0).blocks
+            let tables = blocks.filter { $0.kind == .table }
+            XCTAssertEqual(tables.count, 1)
+            XCTAssertEqual(tables.first?.tableRows, [["Year", "Short", "Long"], ["1", "10.1", "40.2"],
+                                                    ["2", "11.2", "41.3"], ["3", "12.3", "42.4"],
+                                                    ["4", "", "43.5"], ["5", "", "44.6"]])
+            XCTAssertTrue(blocks.contains { $0.kind != .table && $0.text?.contains("fifth year") == true })
+        }
+    }
+
+    func testTableCandidatesLeaveContentsEntriesInReadingOrder() throws {
+        let first = """
+        BT /F1 22 Tf 218 730 Td (Table of contents) Tj ET
+        BT /F1 10 Tf 100 680 Td (Introduction) Tj ET
+        BT /F1 10 Tf 425 680 Td (3) Tj ET
+        BT /F1 10 Tf 100 663 Td (Preliminaries) Tj ET
+        BT /F1 10 Tf 425 663 Td (11) Tj ET
+        BT /F1 10 Tf 100 646 Td (Experimental notes) Tj ET
+        BT /F1 10 Tf 425 646 Td (15) Tj ET
+        BT /F1 10 Tf 100 629 Td (Summary of the evidence) Tj ET
+        BT /F1 10 Tf 425 629 Td (23) Tj ET
+        """
+        let continued = """
+        BT /F1 10 Tf 100 680 Td (Section 4.1 Data and methods) Tj ET
+        BT /F1 10 Tf 425 680 Td (38) Tj ET
+        BT /F1 10 Tf 100 663 Td (Section 4.2 The observations) Tj ET
+        BT /F1 10 Tf 425 663 Td (45) Tj ET
+        BT /F1 10 Tf 100 646 Td (Section 4.3 Analysis) Tj ET
+        BT /F1 10 Tf 425 646 Td (49) Tj ET
+        BT /F1 10 Tf 100 629 Td (Section 4.4 Results) Tj ET
+        BT /F1 10 Tf 425 629 Td (65) Tj ET
+        """
+        try withPDF(contents: [first, continued]) { input, _ in
+            let article = try PaperDocument(url: input).parseArticle()
+            let blocks = (article.sections ?? []).flatMap { $0.blocks ?? [] }.map(\.block)
+            XCTAssertEqual(article.frontMatter?.title?.text, "Table of contents")
+            XCTAssertTrue((article.sections ?? []).compactMap(\.heading).isEmpty)
+            XCTAssertTrue(blocks.allSatisfy { $0.kind != .table })
+            XCTAssertTrue(blocks.contains { $0.text?.contains("Experimental notes") == true })
+            XCTAssertTrue(blocks.contains { $0.text?.contains("Analysis") == true })
         }
     }
 
@@ -608,6 +1282,168 @@ final class IoomPDFTests: XCTestCase {
         XCTAssertFalse(text.contains("= c + d"))
     }
 
+    func testHeadingsUseFontAndSpacingAndRetainAppendixDepth() throws {
+        let contents = """
+        BT /F1 10 Tf 72 699 Td (This paragraph discusses our baseline and explains the collection methods used in the study.) Tj ET
+        BT /F1 10 Tf 72 686 Td (The body text keeps its regular font and remains in a paragraph.) Tj ET
+        BT /F2 10 Tf 72 659 Td (Evaluation protocol) Tj ET
+        BT /F1 10 Tf 72 640 Td (We repeat the evaluation for each of the several independent sample collections.) Tj ET
+        BT /F1 10 Tf 72 627 Td (The evaluation continues under the previously recognized section.) Tj ET
+        BT /F2 10 Tf 72 600 Td (B.3 Additional checks for the experimental) Tj ET
+        BT /F2 10 Tf 72 588 Td (measurements) Tj ET
+        BT /F1 10 Tf 72 565 Td (These measurements agree with the other experiments under the same conditions.) Tj ET
+        BT /F1 10 Tf 72 552 Td (2. Repeat the measurement for the next sample and record the resulting value.) Tj ET
+        BT /F1 10 Tf 72 539 Td (3. Review the reported measurements for each of the different samples.) Tj ET
+        """
+        try withPDF(contents: [contents], fonts: ["Helvetica", "Helvetica-Bold"]) { input, directory in
+            let paper = try PaperDocument(url: input)
+            let article = try paper.parseArticle(options: .init(useOCR: false))
+            let sections = (article.sections ?? []).filter { $0.heading != nil }
+            XCTAssertEqual(sections.compactMap { $0.heading?.text },
+                           ["Evaluation protocol", "B.3 Additional checks for the experimental measurements"])
+            XCTAssertEqual(sections.compactMap(\.level), [2, 3])
+            XCTAssertGreaterThan(try XCTUnwrap(sections.last?.heading?.regions.first?.bounds.height), 20)
+            let output = directory.appendingPathComponent("headings.md")
+            try paper.exportMarkdown(to: output)
+            let markdown = try String(contentsOf: output, encoding: .utf8)
+            XCTAssertTrue(markdown.contains("### B.3 Additional checks for the experimental measurements"))
+            XCTAssertFalse(markdown.contains("## 2. Repeat the measurement"))
+        }
+    }
+
+    func testHeadingRecognitionLeavesUnseparatedAuthorsBeforeTheAbstract() throws {
+        let contents = """
+        BT /F2 18 Tf 192 714 Td (Robust Evaluation Protocols) Tj ET
+        BT /F1 12 Tf 138 673 Td (Ada Wells Luca Rios Mei Zhang Alex Jones) Tj ET
+        BT /F1 12 Tf 207 650 Td (Research Group for Vision) Tj ET
+        BT /F2 10 Tf 277 608 Td (Abstract) Tj ET
+        BT /F1 10 Tf 72 584 Td (We repeat the evaluation for each of the several independent sample collections.) Tj ET
+        BT /F1 10 Tf 72 571 Td (The following protocol specifies how every measurement is computed.) Tj ET
+        BT /F2 10 Tf 72 539 Td (1. Introduction) Tj ET
+        BT /F1 10 Tf 72 519 Td (These measurements agree with the other experiments under the same conditions.) Tj ET
+        """
+        try withPDF(contents: [contents], fonts: ["Helvetica", "Helvetica-Bold"]) { input, _ in
+            let article = try PaperDocument(url: input).parseArticle(options: .init(useOCR: false))
+            XCTAssertEqual(article.frontMatter?.title?.text, "Robust Evaluation Protocols")
+            XCTAssertEqual(article.sections?.compactMap { $0.heading?.text }, ["1. Introduction"])
+        }
+    }
+
+    func testHeadingDetectionKeepsBulletsAndTableIntroductionsInProse() throws {
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat = 10) throws -> TextLine {
+            try XCTUnwrap(TextLine(text: text, bounds: CGRect(x: x, y: y, width: width, height: height)))
+        }
+        let lines = try [
+            line("The introduction to our example is ordinary prose.", 80, 65, 430),
+            line("Research questions:", 80, 95, 135, 12),
+            line("⮚ The first question is answered by considering", 100, 125, 395, 15),
+            line("the results across the whole sample.", 118, 142, 330),
+            line("A second paragraph discusses how to interpret the example.", 80, 165, 430),
+            line("The table below gives the four main categories:", 80, 190, 345),
+            line("This publication is supported by a research grant.", 80, 735, 420, 8)
+        ]
+        let layout = PageLayout(lines: lines, size: CGSize(width: 600, height: 800))
+        XCTAssertNil(layout.recognizeFrontMatter()?.front.title)
+        let blocks = layout.compose(visuals: [], firstPage: true, headingFont: { row in
+            HeadingFont(name: "Regular", size: row.startsBullet ? 10 : row.bounds.height, bold: false)
+        }).blocks
+        XCTAssertEqual(blocks.filter { $0.kind == .heading }.compactMap(\.text), ["Research questions:"])
+        let body = blocks.filter { $0.kind == .paragraph }.compactMap(\.text)
+        XCTAssertTrue(body.contains("⮚ The first question is answered by considering the results across the whole sample."))
+        XCTAssertTrue(body.contains("The table below gives the four main categories:"))
+    }
+
+    func testAlignedCellsDoNotConsumeTheMainHeadingOrCreateSections() throws {
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat = 8) throws -> TextLine {
+            try XCTUnwrap(TextLine(text: text, bounds: CGRect(x: x, y: y, width: width, height: height)))
+        }
+        let rows = try [
+            line("A short introductory label", 30, 24, 210, 14),
+            line("The Main Heading", 30, 44, 230, 23),
+            line("Phase", 35, 90, 45, 11), line("Explanation", 275, 90, 70, 11), line("Outputs", 480, 90, 50, 11),
+            line("1. First stage", 35, 112, 75, 10), line("This is the first row of the example.", 275, 113, 160),
+            line("Results", 480, 113, 45),
+            line("Evaluation", 35, 126, 62),
+            line("2. Analysis", 35, 145, 70, 10), line("This is the last row of the example.", 275, 145, 165),
+            line("Methods", 480, 142, 50),
+            line("B.3 Analysis details", 35, 180, 135, 11),
+            line("Here is some ordinary text under the real subsection.", 35, 203, 400)
+        ]
+        let layout = PageLayout(lines: rows, size: CGSize(width: 720, height: 420))
+        XCTAssertNil(layout.recognizeFrontMatter()?.front.title)
+        let blocks = layout.blocks(visuals: [], firstPage: true)
+        let headings = blocks.filter { $0.kind == .heading }
+        XCTAssertEqual(headings.compactMap(\.text), ["The Main Heading", "B.3 Analysis details"])
+        XCTAssertEqual(headings.compactMap(\.headingLevel), [1, 3])
+        let body = blocks.filter { $0.kind == .paragraph }.compactMap(\.text).joined(separator: " ")
+        for row in rows[2...11] { XCTAssertTrue(body.contains(row.text), row.text) }
+    }
+
+    func testOversizedDropCapDoesNotDisplaceStackedTitle() throws {
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) throws -> TextLine {
+            try XCTUnwrap(TextLine(text: text, bounds: CGRect(x: x, y: y, width: width, height: height)))
+        }
+        let rows = try [
+            line("II.", 65, 74, 40, 38),
+            line("Reporting", 65, 111, 150, 35),
+            line("standards", 65, 146, 140, 35),
+            line("This very large initial starts the body", 270, 70, 260, 85),
+            line("in a column beside the chapter title.", 300, 118, 230, 12),
+            line("It must not be treated as a heading.", 300, 132, 230, 12),
+            line("This text continues the first paragraph.", 270, 146, 260, 12)
+        ]
+        let layout = PageLayout(lines: rows, size: CGSize(width: 600, height: 800))
+        let title = try XCTUnwrap(layout.recognizeFrontMatter()?.front.title)
+        XCTAssertEqual(title.text, "II. Reporting standards")
+        XCTAssertEqual(title.regions.count, 3)
+        let body = PageLayout(lines: Array(rows.dropFirst(3)), size: layout.size)
+        XCTAssertFalse(body.blocks(visuals: [], firstPage: true).contains { $0.kind == .heading })
+    }
+
+    func testSharedDisplayNumberSurvivesFirstPageTitleDetection() throws {
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat = 10) throws -> TextLine {
+            try XCTUnwrap(TextLine(text: text, bounds: CGRect(x: x, y: y, width: width, height: height)))
+        }
+        let rows = try [
+            line("lim ABC", 155, 52, 54, 16),
+            line("and lim XYZ + ABC", 245, 52, 92, 16),
+            line("(12)", 475, 58, 25),
+            line("DEF + GHI", 168, 65, 45, 16),
+            line("JKL + MNO", 288, 65, 49, 16),
+            line("Here we discuss the implications of these two limits.", 50, 85, 450),
+            line("The argument continues with an ordinary sentence.", 50, 97, 450)
+        ]
+        let layout = PageLayout(lines: rows, size: CGSize(width: 560, height: 750))
+        XCTAssertNil(layout.recognizeFrontMatter()?.front.title)
+        let equations = layout.equations(outside: [])
+        XCTAssertEqual(equations.count, 1)
+        let equation = try XCTUnwrap(equations.first)
+        XCTAssertEqual(equation.equationNumbers?.map(\.value), ["12"])
+        for row in rows.prefix(5) { XCTAssertTrue(equation.bounds.contains(row.bounds)) }
+        XCTAssertFalse(equation.bounds.intersects(rows[5].bounds))
+    }
+
+    func testScannedHeadingJoinsOnlyIsolatedDisplayLines() throws {
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) throws -> TextLine {
+            try XCTUnwrap(TextLine(text: text, bounds: CGRect(x: x, y: y, width: width, height: height)))
+        }
+        let rows = try [
+            line("UNDERSTANDING", 180, 150, 240, 15),
+            line("THE RESULTS", 206, 169, 190, 16),
+            line("Here is the first sentence. Its purpose is", 70, 230, 460, 13),
+            line("to clarify the conclusions of the experiment.", 70, 244, 460, 10),
+            line("The next sentence contains ordinary body text.", 70, 257, 460, 10),
+            line("The paragraph continues and ends on this line.", 70, 270, 460, 10),
+            line("METHODS", 230, 300, 140, 15),
+            line("RESULTS", 230, 320, 140, 15)
+        ]
+        let layout = PageLayout(lines: rows, size: CGSize(width: 600, height: 800))
+        let blocks = layout.compose(visuals: [], firstPage: false, classifyLocalTitles: true).blocks
+        XCTAssertEqual(blocks.filter { $0.kind == .heading }.compactMap(\.text),
+                       ["UNDERSTANDING THE RESULTS", "METHODS", "RESULTS"])
+        XCTAssertTrue(blocks.contains { $0.kind == .paragraph && $0.text?.contains("Its purpose is to clarify") == true })
+    }
+
     func testChineseMetadataCaptionsAndEquationBoundaries() throws {
         func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat = 9) throws -> TextLine {
             try XCTUnwrap(TextLine(text: text, bounds: CGRect(x: x, y: y, width: width, height: height)))
@@ -733,6 +1569,44 @@ final class IoomPDFTests: XCTestCase {
             XCTAssertTrue(overlay.contains("PAGE NUMBER"))
             XCTAssertTrue(overlay.contains("CONTINUED"))
             XCTAssertTrue(overlay.contains("FOOTNOTE *"))
+        }
+    }
+
+    func testSampledMarginsPreserveCrossPageTextAndFootnoteLinks() throws {
+        let first = """
+        BT /F1 10 Tf 80 211 Td (This paragraph has already introduced several examples that can be) Tj ET
+        """
+        let continuation = """
+        BT /F1 10 Tf 77 706 Td (read independently in the source material.* A new sentence follows.) Tj ET
+        BT /F1 10 Tf 77 642 Td (We describe an additional case that helps verify the reading order.) Tj ET
+        BT /F1 7 Tf 87 124 Td (* The note belongs to the first paragraph.) Tj ET
+        """
+        let contents = [first] + (1..<10).map { index in
+            let body = index == 1 ? continuation
+                : "BT /F1 10 Tf 80 605 Td (This paragraph identifies source page \(index + 1).) Tj ET"
+            return """
+            BT /F1 8 Tf 80 758 Td (Repeated publication title) Tj ET
+            \(body)
+            BT /F1 8 Tf 80 34 Td (Collected notes \(48 + index)) Tj ET
+            """
+        }
+        try withPDF(contents: contents) { input, _ in
+            let paper = try PaperDocument(url: input)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let serial = try paper.parseArticle(options: .init(detectVisuals: false, maxConcurrentPages: 1))
+            for workers in [2, 4] {
+                let article = try paper.parseArticle(options: .init(detectVisuals: false, maxConcurrentPages: workers))
+                XCTAssertEqual(try encoder.encode(article), try encoder.encode(serial))
+            }
+
+            let margins = try XCTUnwrap(serial.margins)
+            XCTAssertEqual(margins.filter { $0.kind == .header }.map(\.region.pageIndex), Array(1..<10))
+            XCTAssertEqual(margins.filter { $0.kind == .footer }.map(\.text), (49...57).map { "Collected notes \($0)" })
+            let firstBlock = try XCTUnwrap(serial.sections?.first?.blocks?.first)
+            XCTAssertEqual(firstBlock.regions.map(\.pageIndex), [0, 1])
+            XCTAssertEqual(serial.footnoteLinks?.map(\.marker), ["*"])
+            XCTAssertEqual(serial.footnoteLinks?.map { $0.backlinks.count }, [1])
         }
     }
 
@@ -936,6 +1810,29 @@ final class IoomPDFTests: XCTestCase {
             let bibliography = try XCTUnwrap(article.information?.bibliography)
             XCTAssertEqual(bibliography.flatMap(\.occurrences).compactMap(\.label), ["1", "2", "3"])
             XCTAssertTrue(bibliography.last?.occurrences.first?.text.text.contains("210 A continuation") == true)
+        }
+    }
+
+    func testDisplayTypeInRunningMatterDoesNotEndReferencesBeforeAppendix() throws {
+        let first = #"""
+        BT /F1 18 Tf 140 735 Td (Document Structure with Numbered Works) Tj ET
+        BT /F1 15 Tf 72 640 Td (References) Tj ET
+        BT /F1 11 Tf 72 614 Td ([1] Zhao F, Cheng Y. A title. 2020.) Tj ET
+        BT /F1 11 Tf 72 592 Td ([2] Wu J G. A second title. 2021.) Tj ET
+        BT /F1 15 Tf 72 45 Td (Article number, page 1 of 2) Tj ET
+        """#
+        let second = #"""
+        BT /F1 15 Tf 120 730 Td (Journal of Examples 37) Tj ET
+        BT /F1 11 Tf 72 680 Td ([3] Zhang Q H. A third title. 2022.) Tj ET
+        BT /F1 11 Tf 72 658 Td ([4] Li Q. A fourth title. 2023.) Tj ET
+        BT /F1 15 Tf 72 601 Td (Appendix) Tj ET
+        BT /F1 11 Tf 72 572 Td ([5] Chen J. This is an example. 2024.) Tj ET
+        """#
+        try withPDF(contents: [first, second]) { input, _ in
+            let article = try PaperDocument(url: input).parseArticle(options: .init(useOCR: false, detectVisuals: false))
+            let bibliography = try XCTUnwrap(article.information?.bibliography)
+            XCTAssertEqual(bibliography.flatMap(\.occurrences).compactMap(\.label), ["1", "2", "3", "4"])
+            XCTAssertEqual(article.sections?.last?.kind, .appendix)
         }
     }
 

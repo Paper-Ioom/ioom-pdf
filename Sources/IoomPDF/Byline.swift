@@ -380,10 +380,14 @@ extension PageLayout {
         return result
     }
 
+    // Rows of measured values can look like names with numbered affiliations.
+    private static let decimalCell = InformationText.pattern(#"(?<!\d)\d+[.,]\d{2,}(?=\s|$)"#)
+
     private func numberedRows(in head: [TextLine]) -> Byline? {
         guard var start = head.first(where: {
             $0.text.filter(\.isNumber).count >= 3 && ($0.text.contains(",") || $0.text.contains("*")) && !isAuthorAffiliation($0.text)
                 && $0.text.first?.isUppercase == true && !$0.text.contains("://") && !$0.text.contains("@")
+                && InformationText.matches(Self.decimalCell, in: $0.text).count < 3
                 && Byline.numbered(Byline.normalizedAccents($0.text), recovering: true).count >= 2
         }) else { return nil }
         var rows: [TextLine] = []

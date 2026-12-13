@@ -1,22 +1,40 @@
 import Foundation
 
 struct WordReflow {
-    private static let words = try! NSRegularExpression(pattern: #"[A-Za-z]+(?:-[A-Za-z]+)*"#)
     private static let dictionary = try? Data(contentsOf: URL(fileURLWithPath: "/usr/share/dict/words"),
                                               options: .mappedIfSafe)
     private let observed: Set<String>
 
     init(_ texts: [String]) {
         var words: Set<String> = []
-        for text in texts {
-            let range = NSRange(text.startIndex..., in: text)
-            for match in Self.words.matches(in: text, range: range) {
-                guard let token = Range(match.range, in: text) else { continue }
-                let word = text[token]
-                if word.count >= 4 { words.insert(word.lowercased()) }
-            }
-        }
+        for text in texts { Self.collectWords(in: text, into: &words) }
         observed = words
+    }
+
+    /// Match [A-Za-z]+(?:-[A-Za-z]+)* without allocating an array of
+    /// regex matches for each line. A hyphen must join two letter runs.
+    private static func collectWords(in text: String, into words: inout Set<String>) {
+        let bytes = text.utf8
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            guard isLetter(bytes[i]) else { bytes.formIndex(after: &i); continue }
+            let start = i
+            repeat {
+                bytes.formIndex(after: &i)
+                if i < bytes.endIndex, bytes[i] == 45 {
+                    let next = bytes.index(after: i)
+                    if next < bytes.endIndex && isLetter(bytes[next]) { i = next }
+                }
+            } while i < bytes.endIndex && isLetter(bytes[i])
+            // As with Range(NSRange, in:), never split a composed character.
+            guard bytes.distance(from: start, to: i) >= 4,
+                  start.samePosition(in: text) != nil, i.samePosition(in: text) != nil else { continue }
+            words.insert(text[start..<i].lowercased())
+        }
+    }
+
+    private static func isLetter(_ byte: UInt8) -> Bool {
+        (65...90).contains(byte) || (97...122).contains(byte)
     }
 
     func join(_ lines: [TextLine]) -> String {
@@ -69,7 +87,7 @@ struct WordReflow {
 
     private static func isLatinLetter(_ char: Character) -> Bool {
         guard let value = char.asciiValue else { return false }
-        return (65...90).contains(value) || (97...122).contains(value)
+        return isLetter(value)
     }
 
     private static func recognizesEnglishWord(_ word: String) -> Bool {

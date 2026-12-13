@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
 
+private let operators: Set<Character> = Set("=∑∏∫√≈≤≥≠∝∂∇∥")
+private let notation: Set<Character> = Set("+−∈⊂×")
 private let equationLabel = try! NSRegularExpression(pattern: #"\((\d{1,3}(?:\.\d+)*[a-z]?)\)$"#)
 private let codeLineLabel = try! NSRegularExpression(pattern: #"^\d{1,3}:\s*"#)
 private let mathFunction = try! NSRegularExpression(pattern: #"\b(?:min|max|lim|argmin|argmax)\b|\p{L}\("#)
@@ -20,6 +22,13 @@ private struct EquationFragment {
 }
 
 extension PageLayout {
+    private static func containsOperator(_ text: String) -> Bool {
+        // Only "=" is ASCII. Use grapheme comparison when a candidate is
+        // present, including the case of "=" with a combining overlay.
+        guard text.utf8.contains(where: { $0 == 61 || $0 >= 128 }) else { return false }
+        return text.contains(where: operators.contains)
+    }
+
     func equations(outside visuals: [PaperBlock]) -> [PaperBlock] {
         let text = sourceLines.filter { line in
             let center = CGPoint(x: line.bounds.midX, y: line.bounds.midY)
@@ -52,11 +61,11 @@ extension PageLayout {
                 let value = line.text
                 let number = abs(bounds.maxX - labelMargin) < max(16, bodyHeight * 1.65) ? labelled[index] : nil
                 let numbered = number != nil
-                let hasOperator = value.contains { "=∑∏∫√≈≤≥≠∝∂∇∥".contains($0) }
+                let hasOperator = Self.containsOperator(value)
                 if isProseBoundary(line, lane: lane, hasOperator: hasOperator, numbered: numbered) {
                     prose.append(line)
                 } else if numbered || hasOperator || value.count <= 64 {
-                    let hasNotation = hasOperator || value.contains { "+−∈⊂×".contains($0) }
+                    let hasNotation = hasOperator || value.contains(where: notation.contains)
                         || mathFunction.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
                     possible.append(EquationFragment(bounds: bounds, number: number,
                                                      hasOperator: hasOperator, hasNotation: hasNotation))

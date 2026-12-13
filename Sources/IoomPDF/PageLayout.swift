@@ -8,21 +8,40 @@ struct TextLine {
     /// Original text when the evidence copy contains a repaired accent or ligature.
     var printedSource: String?
 
+    private static let substitutions = CharacterSet(charactersIn: "\u{FB00}\u{FB01}\u{FB02}\u{FB03}\u{FB04}\u{00AD}")
+
     init?(text: String, bounds: CGRect, endsInSoftHyphen: Bool = false) {
-        let normalized = text
-            .replacingOccurrences(of: "\u{FB00}", with: "ff")
-            .replacingOccurrences(of: "\u{FB01}", with: "fi")
-            .replacingOccurrences(of: "\u{FB02}", with: "fl")
-            .replacingOccurrences(of: "\u{FB03}", with: "ffi")
-            .replacingOccurrences(of: "\u{FB04}", with: "ffl")
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-        let value = normalized.replacingOccurrences(of: "\u{00AD}", with: "")
-        // PDFKit can expose an image attachment as a line covering the entire image.
-        guard value.contains(where: { $0 != "\u{FFFC}" && !$0.isWhitespace }), bounds.isFiniteRegion else { return nil }
-        self.text = value
+        guard bounds.isFiniteRegion, !text.isEmpty else { return nil }
         self.bounds = bounds
-        self.endsInSoftHyphen = endsInSoftHyphen || normalized.hasSuffix("\u{00AD}")
+        // Most selections are already clean. Do not allocate a copy for
+        // every fragment, paragraph, and running header on an ASCII page.
+        if Self.isCleanASCII(text) {
+            self.text = text
+            self.endsInSoftHyphen = endsInSoftHyphen
+            return
+        }
+        var value = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        self.endsInSoftHyphen = endsInSoftHyphen || value.hasSuffix("\u{00AD}")
+        if value.rangeOfCharacter(from: Self.substitutions) != nil {
+            value = value.replacingOccurrences(of: "\u{FB00}", with: "ff")
+                .replacingOccurrences(of: "\u{FB01}", with: "fi")
+                .replacingOccurrences(of: "\u{FB02}", with: "fl")
+                .replacingOccurrences(of: "\u{FB03}", with: "ffi")
+                .replacingOccurrences(of: "\u{FB04}", with: "ffl")
+                .replacingOccurrences(of: "\u{00AD}", with: "")
+        }
+        // PDFKit can expose an image attachment as a line covering the entire image.
+        guard value.contains(where: { $0 != "\u{FFFC}" && !$0.isWhitespace }) else { return nil }
+        self.text = value
+    }
+
+    private static func isCleanASCII(_ text: String) -> Bool {
+        var space = true
+        for byte in text.utf8 {
+            if byte < 32 || byte >= 128 || (space && byte == 32) { return false }
+            space = byte == 32
+        }
+        return !space
     }
 }
 

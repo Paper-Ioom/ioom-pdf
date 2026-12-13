@@ -10,16 +10,7 @@ struct BylineLayout {
     let page: Int
 
     mutating func append(_ text: String, rows: [TextLine], marker: String? = nil) -> Int {
-        let prior = addresses.firstIndex { $0.marker == marker && $0.name.text == text }
-        var regions = prior.map { addresses[$0].name.regions } ?? []
-        regions += rows.map { PaperRegion(pageIndex: page, bounds: $0.bounds) }
-        let entry = PaperAffiliation(marker: marker, name: PaperText(text: text, regions: regions))
-        if let prior {
-            addresses[prior] = entry
-            return prior
-        }
-        addresses.append(entry)
-        return addresses.count - 1
+        addresses.record(text, rows: rows, page: page, marker: marker)
     }
 
     static func detect(_ input: ArraySlice<TextLine>, page: Int = 0, cover: String? = nil,
@@ -186,5 +177,21 @@ extension BylineLayout {
         return PaperFrontMatter(title: evidence(title), doi: nil, byline: evidence(layout.byline.rows),
             authors: layout.byline.authors, affiliations: layout.addresses, authorNotes: nil, correspondence: nil,
             publication: nil, abstract: nil, keywords: nil, abstractHeading: nil)
+    }
+}
+
+extension Array where Element == PaperAffiliation {
+    /// Reuse an exact label/address pair and keep the printed boxes of every occurrence.
+    mutating func record(_ text: String, rows: [TextLine], page: Int, marker: String? = nil) -> Int {
+        let prior = firstIndex { $0.marker == marker && $0.name.text == text }
+        var regions = prior.map { self[$0].name.regions } ?? []
+        regions += rows.map { PaperRegion(pageIndex: page, bounds: $0.bounds) }
+        let entry = PaperAffiliation(marker: marker, name: PaperText(text: text, regions: regions))
+        if let prior {
+            self[prior] = entry
+            return prior
+        }
+        append(entry)
+        return count - 1
     }
 }

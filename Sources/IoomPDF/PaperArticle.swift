@@ -187,22 +187,33 @@ private let awardPattern = try! NSRegularExpression(
 private let awardID = try! NSRegularExpression(pattern: #"\b[A-Z0-9/-]*\d[A-Z0-9/-]*\b"#, options: .caseInsensitive)
 
 extension PaperSectionKind {
+    private static let sectionNumber = try! NSRegularExpression(pattern: #"^(?:\d+(?:\.\d+)*\.?)\s+"#)
+    private static let appendixHeading = try! NSRegularExpression(pattern: #"^appendix\b"#)
+    private static let letteredTitle = try! NSRegularExpression(pattern: #"^[A-Z](?:\.\d+)*\.\s+\p{Lu}\p{L}{2,}\b[^,]*$"#)
+    private static let citation = try! NSRegularExpression(
+        pattern: #"^[A-Z]\.\s+\p{Lu}[\p{L}’'-]+(?:\s+and\s+(?:\p{Lu}\.\s*)+\p{Lu}[\p{L}’'-]+)?\.\s+\p{Lu}"#
+    )
+    private static let delimiters = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":.。"))
+
     static func fromHeading(_ text: String) -> PaperSectionKind? {
         let normalized = text.precomposedStringWithCompatibilityMapping
-        let bare = normalized.replacingOccurrences(of: #"^(?:\d+(?:\.\d+)*\.?)\s+"#, with: "", options: .regularExpression)
-            .lowercased().trimmingCharacters(in: CharacterSet.whitespacesAndNewlines
-                .union(CharacterSet(charactersIn: ":.。")))
+        let start = normalized.startIndex
+        let prefix = normalized.first?.isNumber == true
+            ? sectionNumber.firstMatch(in: normalized, range: NSRange(start..., in: normalized)) : nil
+        let body = prefix.flatMap { Range($0.range, in: normalized)?.upperBound } ?? start
+        let bare = normalized[body...].lowercased().trimmingCharacters(in: delimiters)
         switch bare.filter({ !$0.isWhitespace }) {
         case "参考文献", "參考文獻", "引用文献", "引用文獻", "主要参考文献": return .references
         case "结论", "結論": return .conclusion
         default: break
         }
-        if bare.range(of: #"^appendix\b"#, options: .regularExpression) != nil { return .appendix }
-        if text.range(of: #"^[A-Z](?:\.\d+)*\.\s+\p{Lu}\p{L}{2,}\b[^,]*$"#, options: .regularExpression) != nil,
-           // A surname (or linked pair of surnames) followed by a title is a bibliography row.
-           // The initial at the start of the row can look like a lettered appendix marker.
-           text.range(of: #"^[A-Z]\.\s+\p{Lu}[\p{L}’'-]+(?:\s+and\s+(?:\p{Lu}\.\s*)+\p{Lu}[\p{L}’'-]+)?\.\s+\p{Lu}"#,
-                      options: .regularExpression) == nil {
+        if bare.hasPrefix("appendix"), appendixHeading.firstMatch(in: bare, range: NSRange(bare.startIndex..., in: bare)) != nil {
+            return .appendix
+        }
+        // A surname followed by a title can look like a lettered appendix.
+        if text.dropFirst().first == ".",
+           letteredTitle.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil,
+           citation.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) == nil {
             return .appendix
         }
         switch bare {

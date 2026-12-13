@@ -19,8 +19,13 @@ private let orcid = InformationText.pattern(
 private let authorName = try! NSRegularExpression(
     pattern: #"^\p{Lu}[\p{L}\p{M}.'’\-]*(?:\s+(?:\p{Lu}[\p{L}\p{M}.'’\-]*|de|del|della|da|di|van|von|der|den|du|la|le|al|ibn)){1,5}$"#
 )
+private let bilingualName = try! NSRegularExpression(
+    pattern: #"^(\p{Han}{2,5})\s+(\p{Lu}[\p{L}’-]+(?:\s+\p{Lu}[\p{L}.’-]+){1,3})([∗*†‡]?)$"#
+)
+private let romanSuffix = InformationText.pattern(#",\s+(?:Jr|Sr)\.?$"#)
+private let leadingNote = try! NSRegularExpression(pattern: #"(?<=\p{L})\s*([*∗†‡])\s*([1-9]\d?)(?=\s+\p{Lu}|$)"#)
 private let markedHanAuthor = try! NSRegularExpression(
-    pattern: #"^((?:\p{Han}\s*){2,6})([1-9]\d?(?:\s*[,，]\s*[1-9]\d?)*)\s*([*∗†‡§]*)(?:\s*[,，]\s*|$)"#
+    pattern: #"^((?:\p{Han}\s*){2,6})([1-9]\d?(?:\s*[,，]\s*[1-9]\d?)*)\s*([*∗†‡§]*)(?:\s*[,，・]\s*|$)"#
 )
 private let parenthesizedAffiliation = try! NSRegularExpression(pattern: #"^([1-9]\d?)\s*[(（](.*)[)）]$"#)
 private let affiliationMarker = try! NSRegularExpression(pattern: #"(?<![\p{L}\d])([1-9]\d?)\s*(?=\p{Lu})"#)
@@ -41,7 +46,7 @@ private let organization = try! NSRegularExpression(
 // Vision can read a small author ID badge as a registered trademark symbol.
 private let scannedAuthorBadge = InformationText.pattern(#"(?<=\p{L})\s*®(?=\s*[1-9]\d?(?:\s*[,，*∗†‡§]|$))"#)
 private let listedAffiliation = InformationText.pattern(#"(?:^|,\s*)([1-9]\d?)\s+(?=\p{Lu})"#)
-private let nameSeparators = InformationText.pattern(#"[,，](?!\s*\d)|[;；·&]|\band\b|(?<=[∗*†‡§Φι])\s+(?=\p{Lu})"#)
+private let nameSeparators = InformationText.pattern(#"[,，](?!\s*(?:\d|(?:Jr|Sr)\.?(?=$|,|\s+and\b)))|[;；·&]|\band\b|(?<=[∗*†‡§Φι])\s+(?=\p{Lu})"#)
 private let authorSuffix = try! NSRegularExpression(
     pattern: #"(?:(\d{1,2}(?:\s*[,，]\s*\d{1,2})*)\s*)?([∗*†‡§Φι](?:\s*[∗*†‡§Φι])*)?$"#
 )
@@ -101,9 +106,14 @@ extension PageLayout {
         var inlineAffiliations: [Int] = []
         var inlineCorrespondence: Int?
         var bylineLeadRow: Int?
-        if let archived = archivedByline(in: top, title: metadataTitle, author: metadataAuthor) {
-            titleRows = [archived.title]
-            byline = archived.byline
+        var titleWithoutNote: String?
+        if let matched = metadataByline(in: top, title: metadataTitle, author: metadataAuthor) {
+            titleRows = matched.titleRows
+            titleWithoutNote = matched.titleWithoutNote
+            byline = matched.byline
+        } else if let cover = bilingualCover(in: top) {
+            titleRows = [cover.title]
+            byline = cover.byline
         } else if titleRows.isEmpty, let abstractIndex,
                   let introduced = introducedByline(in: top, before: abstractIndex) {
             titleRows = [introduced.title]
@@ -114,7 +124,20 @@ extension PageLayout {
             let titleEnd = lines[last].bounds.maxY
             let limit = abstractIndex.map { lines[$0].bounds.minY } ?? titleEnd + min(132, size.height * 0.20)
             if byline.authors.isEmpty { byline = recognizeByline(below: titleEnd, above: limit, scanned: scanned) }
-            for index in top where lines[index].bounds.minY > titleEnd + 2 && lines[index].bounds.maxY < limit {
+            if byline.authors.count >= 3, byline.authors.allSatisfy({ $0.email != nil }),
+               abstractIndex == nil, let anchor = byline.rows.first {
+                // A roster can span the page with address blocks interleaved between authors.
+                for line in lines where line.bounds.minY > titleEnd && line.bounds.midY >= limit {
+                    if isRosterEnd(line.text) { break }
+                    guard let author = rosterAuthor(line, alignedWith: anchor.bounds),
+                          !byline.authors.contains(where: { $0.email == author.email }) else { continue }
+                    byline.authors.append(author)
+                    byline.rows.append(line)
+                }
+            }
+            let hasSeparatedNames = byline.rows.contains { $0.text.contains("・") }
+            let affiliationLimit = hasSeparatedNames && abstractIndex == nil ? size.height * 0.4 : limit
+            for index in top where lines[index].bounds.minY > titleEnd + 2 && lines[index].bounds.maxY < affiliationLimit {
                 let line = lines[index]
                 guard !byline.rows.contains(where: { $0.bounds.intersects(line.bounds) }) else { continue }
                 if !byline.authors.isEmpty && matches(correspondenceLabel, line.text) {
@@ -185,7 +208,8 @@ extension PageLayout {
                 return line.range(of: #"^[*†‡§]\s*(?:This work|Work (?:done|performed)|Equal contribution|Both authors)"#,
                                   options: [.caseInsensitive, .regularExpression]) != nil
                     || matches(correspondenceLabel, line)
-                    || (matches(affiliationMarker, line) && matches(organization, line))
+                    || (matches(affiliationMarker, line) && matches(organization, line)
+                        && byline.authors.contains { $0.affiliationMarkers != nil })
             }) {
                 notes = noteRows(startingAt: start, among: bottom, stopAtPublication: true)
             }
@@ -263,6 +287,13 @@ extension PageLayout {
                     name: PaperText(text: String(value.text[name]), regions: value.regions)))
                 continue
             }
+            let number = String(value.text.prefix(while: \.isNumber))
+            if !number.isEmpty, markers.contains(number), let initial = value.text.dropFirst(number.count).first,
+               initial.isLetter && !initial.isASCII {
+                let name = PaperText(text: String(value.text.dropFirst(number.count)), regions: value.regions)
+                affiliations.append(PaperAffiliation(marker: number, name: name))
+                continue
+            }
             let parsed = splitAuthorNotes(value, markers: markers).affiliations
             affiliations += parsed.isEmpty ? [PaperAffiliation(marker: nil, name: value)] : parsed
         }
@@ -292,7 +323,11 @@ extension PageLayout {
             return PaperText(text: text[range].trimmingCharacters(in: CharacterSet(charactersIn: ".")),
                              regions: [PaperRegion(pageIndex: 0, bounds: lines[index].bounds)])
         }
-        let front = PaperFrontMatter(title: content(titleRows), doi: doi, byline: bylineText,
+        var title = content(titleRows)
+        if let titleWithoutNote, let regions = title?.regions {
+            title = PaperText(text: titleWithoutNote, regions: regions)
+        }
+        let front = PaperFrontMatter(title: title, doi: doi, byline: bylineText,
                                      authors: authors.isEmpty ? nil : authors,
                                      affiliations: affiliations.isEmpty ? nil : affiliations,
                                      authorNotes: noteParts?.notes, correspondence: correspondence,
@@ -327,22 +362,72 @@ extension PageLayout {
         var rows: [TextLine] = []
     }
 
-    private func archivedByline(in top: [Int], title: String?, author: String?) -> (title: Int, byline: Byline)? {
+    // Only use metadata to disambiguate a title and byline that are both visible.
+    private func metadataByline(in top: [Int], title: String?, author: String?)
+        -> (titleRows: [Int], titleWithoutNote: String?, byline: Byline)? {
         guard let title, let author, title.count >= 6, !author.isEmpty else { return nil }
         func key(_ value: String) -> String {
             InformationText.identity(value.precomposedStringWithCompatibilityMapping)
+                .replacingOccurrences(of: "’", with: "'")
         }
         let titleKey = key(title)
         let authorKey = key(author)
-        for index in top.dropFirst() where key(lines[index].text) == titleKey {
-            guard index + 1 < lines.count, PublicationInformation.isArchiveImprint(lines[index + 1].text) else { continue }
-            let row = lines[index - 1]
-            guard key(row.text) == authorKey,
-                  abs(row.bounds.minX - lines[index].bounds.minX) < 12 else { continue }
+        for index in top where key(lines[index].text) == authorKey {
+            let row = lines[index]
             let authors = authorNames(row.text)
-            if !authors.isEmpty { return (index, Byline(authors: authors, rows: [row])) }
+            guard !authors.isEmpty else { continue }
+            let byline = Byline(authors: authors, rows: [row])
+            if index > 0 {
+                let prior = lines[index - 1]
+                let gap = row.bounds.minY - prior.bounds.maxY
+                if prior.bounds.height >= row.bounds.height * 1.1, (0...bodyHeight * 5).contains(gap) {
+                    if key(prior.text) == titleKey { return ([index - 1], nil, byline) }
+                    let mark = String(prior.text.reversed().prefix(while: \.isNumber).reversed())
+                    if (1...2).contains(mark.count), key(String(prior.text.dropLast(mark.count))) == titleKey,
+                       lines.contains(where: { $0.bounds.minY > size.height * 0.7 && $0.text.hasPrefix(mark + " ") }) {
+                        return ([index - 1], String(prior.text.dropLast(mark.count)), byline)
+                    }
+                }
+            }
+            // Archive covers put the author above the title and the journal citation immediately below.
+            var rows: [Int] = []
+            for next in top where next > index && next <= index + 5 {
+                let imprint = lines[next].text
+                let wraps = next + 1 < lines.count && lines[next + 1].bounds.minY - lines[next].bounds.maxY < bodyHeight
+                    && PublicationInformation.isArchiveImprint(imprint + " " + lines[next + 1].text)
+                if PublicationInformation.isArchiveImprint(imprint) || wraps {
+                    if !rows.isEmpty, key(joinProse(rows.map { lines[$0] })) == titleKey {
+                        return (rows, nil, byline)
+                    }
+                    break
+                }
+                guard abs(row.bounds.minX - lines[next].bounds.minX) < 12 else { break }
+                rows.append(next)
+            }
         }
         return nil
+    }
+
+    private func bilingualCover(in top: [Int]) -> (title: Int, byline: Byline)? {
+        guard let link = top.first(where: { PublicationInformation.isOnlineCover(lines[$0].text) }),
+              link >= 4, top.contains(where: { $0 > link && PublicationInformation.isRecommendation(lines[$0].text) })
+        else { return nil }
+        let title = lines[link - 4]
+        let row = lines[link - 3]
+        let translation = lines[link - 2]
+        let romanized = lines[link - 1]
+        let pieces = row.text.split(whereSeparator: { ",，、".contains($0) })
+        guard title.text.count >= 8, title.text.unicodeScalars.allSatisfy({ $0.isHanIdeograph || $0 == " " }),
+              title.bounds.height >= row.bounds.height * 0.85, abs(row.bounds.minX - title.bounds.minX) < 8,
+              translation.text.split(separator: " ").count >= 4, pieces.count >= 2,
+              romanized.text.first?.isUppercase == true, authorNames(romanized.text).count == pieces.count
+        else { return nil }
+        let names = pieces.map { $0.filter { !$0.isWhitespace } }
+        guard names.allSatisfy({ (2...5).contains($0.count) && $0.unicodeScalars.allSatisfy(\.isHanIdeograph) })
+        else { return nil }
+        let authors = names.map { PaperAuthor(name: $0, affiliationMarkers: nil, noteMarkers: nil,
+                                              isCorresponding: nil, email: nil) }
+        return (link - 4, Byline(authors: authors, rows: [row]))
     }
 
     private func introducedByline(in top: [Int], before abstract: Int)
@@ -429,7 +514,13 @@ extension PageLayout {
             let parsed = scanned
                 ? scannedAuthorBadge.stringByReplacingMatches(in: text, range: fullRange(text), withTemplate: "")
                 : text
-            let authors = authorNames(parsed)
+            var authors = authorNames(parsed)
+            if authors.isEmpty, scanned, parsed.hasSuffix("!"), result.authors.isEmpty,
+               ordered.dropFirst(index + 1).prefix(3).contains(where: {
+                   $0.text.hasPrefix("1 ") && isAuthorAffiliation($0.text)
+               }) {
+                authors = authorNames(String(parsed.dropLast()) + "1")
+            }
             guard !authors.isEmpty else { continue }
             if let first = result.authors.first,
                first.name.unicodeScalars.contains(where: \.isHanIdeograph)
@@ -464,7 +555,11 @@ private func authorNames(_ raw: String) -> [PaperAuthor] {
         .trimmingCharacters(in: .whitespaces)
     if let match = InformationText.matches(trailingAuthorEmail, in: text).first,
        let range = Range(match.range, in: text), let email = InformationText.capture(match, 1, in: text) {
-        let candidates = authorsWithoutORCID(String(text[..<range.lowerBound]))
+        // Legacy TeX fonts place a standalone accent before its base letter.
+        let name = String(text[..<range.lowerBound])
+            .replacingOccurrences(of: #"¨([aeiouAEIOU])"#, with: "$1\u{0308}", options: .regularExpression)
+            .replacingOccurrences(of: #"´([aeiouAEIOU])"#, with: "$1\u{0301}", options: .regularExpression)
+        let candidates = authorsWithoutORCID(name.precomposedStringWithCanonicalMapping)
         if candidates.count == 1, let author = candidates.first {
             return [PaperAuthor(name: author.name, affiliationMarkers: author.affiliationMarkers,
                                 noteMarkers: author.noteMarkers, isCorresponding: nil, email: email,
@@ -495,6 +590,12 @@ private func authorsWithoutORCID(_ raw: String) -> [PaperAuthor] {
         return [PaperAuthor(name: team, affiliationMarkers: nil, noteMarkers: nil, isCorresponding: nil, email: nil)]
     }
     guard !isAuthorAffiliation(text), !text.contains("@"), !matches(titleFurniture, text) else { return [] }
+    if let pair = InformationText.matches(bilingualName, in: text).first,
+       let name = InformationText.capture(pair, 1, in: text),
+       let marker = InformationText.capture(pair, 3, in: text) {
+        return [PaperAuthor(name: name, affiliationMarkers: nil, noteMarkers: marker.isEmpty ? nil : [marker],
+                            isCorresponding: nil, email: nil)]
+    }
     var remainder = text[...]
     var hanAuthors: [PaperAuthor] = []
     while let match = markedHanAuthor.firstMatch(in: text, range: NSRange(remainder.startIndex..., in: text)),
@@ -504,7 +605,9 @@ private func authorsWithoutORCID(_ raw: String) -> [PaperAuthor] {
         let markers = text[affiliation].split { $0 == "," || $0 == "，" }
             .map { $0.trimmingCharacters(in: .whitespaces) }
         let notes = text[note].map(String.init)
-        hanAuthors.append(PaperAuthor(name: text[name].filter { !$0.isWhitespace }, affiliationMarkers: markers,
+        let spelling = text.contains("・") ? text[name].trimmingCharacters(in: .whitespaces)
+            : text[name].filter { !$0.isWhitespace }
+        hanAuthors.append(PaperAuthor(name: spelling, affiliationMarkers: markers,
                                       noteMarkers: notes.isEmpty ? nil : notes, isCorresponding: nil, email: nil))
         remainder = text[range.upperBound...]
     }
@@ -516,7 +619,8 @@ private func authorsWithoutORCID(_ raw: String) -> [PaperAuthor] {
                                        isCorresponding: nil, email: nil) }
     }
 
-    let separated = nameSeparators.stringByReplacingMatches(in: text, range: fullRange(text), withTemplate: ";")
+    let reordered = leadingNote.stringByReplacingMatches(in: text, range: fullRange(text), withTemplate: "$2$1")
+    let separated = nameSeparators.stringByReplacingMatches(in: reordered, range: fullRange(reordered), withTemplate: ";")
     let markersOnly = CharacterSet(charactersIn: "0123456789,， ∗*†‡§Φι✉︎️")
     let names = separated.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { !$0.isEmpty && !$0.unicodeScalars.allSatisfy(markersOnly.contains) }
@@ -524,7 +628,8 @@ private func authorsWithoutORCID(_ raw: String) -> [PaperAuthor] {
         guard let suffix = authorSuffix.firstMatch(in: piece, range: fullRange(piece)),
               let range = Range(suffix.range, in: piece) else { return nil }
         let name = piece[..<range.lowerBound].trimmingCharacters(in: .whitespaces)
-        guard matches(authorName, name) else { return nil }
+        let base = romanSuffix.stringByReplacingMatches(in: name, range: fullRange(name), withTemplate: "")
+        guard matches(authorName, base) else { return nil }
         let affiliations = InformationText.capture(suffix, 1, in: piece)?.split(whereSeparator: { ",，".contains($0) })
             .map { $0.trimmingCharacters(in: .whitespaces) }
         let notes = InformationText.capture(suffix, 2, in: piece)?.filter { !$0.isWhitespace }.map(String.init)
@@ -583,4 +688,62 @@ private func fullRange(_ text: String) -> NSRange { NSRange(text.startIndex..., 
 
 private func matches(_ expression: NSRegularExpression, _ text: String) -> Bool {
     expression.firstMatch(in: text, range: fullRange(text)) != nil
+}
+
+private func isRosterEnd(_ text: String) -> Bool {
+    matches(abstractLabel, text) || matches(keywordsLabel, text)
+        || text.lowercased().hasPrefix("editor:") || PaperSectionKind.fromHeading(text) != nil
+}
+
+private func rosterAuthor(_ line: TextLine, alignedWith anchor: CGRect) -> PaperAuthor? {
+    guard abs(line.bounds.minX - anchor.minX) < 8, abs(line.bounds.maxX - anchor.maxX) < 8,
+          line.text.contains("@"), let author = authorNames(line.text).first,
+          author.email != nil else { return nil }
+    return author
+}
+
+extension PaperFrontMatter {
+    /// A long name/email roster may carry onto the next page, ahead of the abstract.
+    func continuingRoster(on page: inout PaperPage) -> PaperFrontMatter {
+        guard let authors, authors.count >= 3, authors.allSatisfy({ $0.email != nil }),
+              let byline, let anchor = byline.regions.last?.bounds, abstract == nil else { return self }
+        var extra: [PaperAuthor] = []
+        var rows: [TextLine] = []
+        var blocks: [PaperBlock] = []
+        guard let end = page.blocks.firstIndex(where: {
+            $0.kind == .heading || isRosterEnd($0.text ?? "")
+        }), end > 0, let endText = page.blocks[end].text,
+              matches(abstractLabel, endText) || endText.lowercased().hasPrefix("editor:") else { return self }
+        for block in page.blocks.prefix(end) {
+            guard block.bounds.minY < page.size.height * 0.5, block.kind == .paragraph,
+                  let text = block.text, let single = TextLine(text: text, bounds: block.bounds) else { return self }
+            let lines = block.sourceLines ?? [single]
+            var remaining = lines[...]
+            for line in lines {
+                guard let author = rosterAuthor(line, alignedWith: anchor),
+                      !authors.contains(where: { $0.email == author.email }),
+                      !extra.contains(where: { $0.email == author.email }) else { break }
+                extra.append(author)
+                rows.append(line)
+                remaining = remaining.dropFirst()
+            }
+            if remaining.count == lines.count {
+                blocks.append(block)
+            } else if let first = remaining.first {
+                let bounds = remaining.dropFirst().reduce(first.bounds) { $0.union($1.bounds) }
+                let value = WordReflow(remaining.map(\.text)).join(Array(remaining))
+                blocks.append(PaperBlock(.paragraph, bounds: bounds, text: value,
+                                         endsInSoftHyphen: block.endsInSoftHyphen, sourceLines: Array(remaining)))
+            }
+        }
+        guard let first = rows.first, first.bounds.minY < page.size.height * 0.2 else { return self }
+        blocks.append(contentsOf: page.blocks[end...])
+        page = PaperPage(index: page.index, size: page.size, blocks: blocks, usedOCR: page.usedOCR, ocrError: page.ocrError,
+                         margins: page.margins, readingBands: page.readingBands)
+        let extended = PaperText(text: byline.text + " " + rows.map(\.text).joined(separator: " "),
+                                 regions: byline.regions + rows.map { PaperRegion(pageIndex: page.index, bounds: $0.bounds) })
+        return PaperFrontMatter(title: title, doi: doi, byline: extended, authors: authors + extra,
+                                affiliations: affiliations, authorNotes: authorNotes, correspondence: correspondence,
+                                publication: publication, abstract: abstract, keywords: keywords, abstractHeading: abstractHeading)
+    }
 }

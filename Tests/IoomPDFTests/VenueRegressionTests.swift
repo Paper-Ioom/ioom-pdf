@@ -19,6 +19,35 @@ final class VenueRegressionTests: XCTestCase {
                                             firstPageSize: CGSize(width: 600, height: 800))
     }
 
+    func testProceedingsKeepVolumeAndEvidenceOutsideMeetingName() {
+        let name = "Proceedings of the 23 rd International Conference on Data Science"
+        for separator in [".", ","] {
+            let imprint = name + ", Toronto, Canada" + separator + " PMLR 150, 2023."
+            let result = facts([paragraph(imprint, y: 24)])
+            let meeting = result.filter { $0.kind == .conference }
+            XCTAssertEqual(meeting.map(\.value), ["Proceedings of the 23rd International Conference on Data Science"])
+            XCTAssertEqual(meeting.first?.evidence.first?.text, imprint)
+            XCTAssertEqual(result.first { $0.kind == .volume }?.value, "150")
+            XCTAssertEqual(result.first { $0.kind == .year }?.value, "2023")
+        }
+    }
+
+    func testJournalLineAmongCoverBadgesNeedsASecondMasthead() throws {
+        let name = "Journal of Mathematical Models"
+        let badge = try XCTUnwrap(TextLine(text: "Indexed journal", bounds: CGRect(x: 75, y: 50, width: 120, height: 10)))
+        let line = try XCTUnwrap(TextLine(text: name, bounds: CGRect(x: 75, y: 80, width: 240, height: 10)))
+        let region = PaperRegion(pageIndex: 0, bounds: badge.bounds.union(line.bounds))
+        let block = PaperBlock(.paragraph, bounds: region.bounds, text: badge.text + " " + name, sourceLines: [badge, line])
+        let masthead = PaperArticleBlock(block: block, region: region, regions: [region], identifier: nil, references: nil)
+        let cover = [masthead, paragraph("View online: https://doi.org/10.5555/x", y: 220),
+                     paragraph("Related articles", y: 260)]
+        XCTAssertTrue(facts(cover).filter { $0.kind == .journal }.isEmpty)
+        let imprint = paragraph("2023 " + name + " 12(3)", page: 1, y: 60)
+        let venue = facts(cover + [imprint]).filter { $0.kind == .journal }
+        XCTAssertEqual(venue.map(\.value), [name])
+        XCTAssertEqual(venue.first?.evidence.first?.regions.map(\.pageIndex), [0, 1])
+    }
+
     func testSplitProceedingsUsesAdjacentHeaderAndRecordsBothRegions() {
         let start = paragraph("Proceedings of the Annual Meeting of the Society for", y: 24)
         let end = paragraph("Computational Research (SCR), Paris, July 2024, pp. 1-12.", y: 36)

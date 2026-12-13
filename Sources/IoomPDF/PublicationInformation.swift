@@ -34,6 +34,11 @@ enum PublicationInformation {
     private static let publicationLine = InformationText.pattern(
         #"^Published in\s+(.+?)(?=,?\s+(?:Vol\.|Volume|18\d{2}\b|19\d{2}\b|20\d{2}\b)|$)"#
     )
+    // PMLR imprints delimit the meeting, city and country with commas and
+    // terminate the location with either a comma or a period before the volume.
+    private static let proceedingsName = InformationText.pattern(
+        #"^(Proceedings of .+?\b(?:Conference|Symposium|Workshop|Meeting)\b.+?)(?:,\s*[^,.;]{1,60},\s*[^,.;]{1,60})?[,．.]\s*PMLR\s+\d+\b"#
+    )
     private static let proceedingsVolume = InformationText.pattern(#"\bPMLR\s+(\d+)(?:\s*[:,])\s*(?:(\d+[-–]\d+),?\s*)?((?:19|20)\d{2})?"#)
     private static let citationCue = InformationText.pattern(
         #"^(?:Citation|To cite this article|引用格式|本文引用|推荐引用)\s*[:：]"#
@@ -95,6 +100,14 @@ enum PublicationInformation {
         #"(?:^|[.)]\s+)((?:Journal|Transactions|Proceedings|Bulletin) of [\p{L}\p{M} &’'-]{3,70}),\s*(\d{1,4})\s*\((\d{1,4})\),\s*([a-z]?\d+)[.,]?(?=\s+(?:DOI\s*:|https?://(?:dx\.)?doi\.org/))"#
     )
     private static let citationYear = InformationText.pattern(#"\(((?:18|19|20)\d{2})\)\."#)
+
+    static func isOnlineCover(_ text: String) -> Bool {
+        !InformationText.matches(onlineCover, in: text).isEmpty
+    }
+
+    static func isRecommendation(_ text: String) -> Bool {
+        !InformationText.matches(recommendedArticles, in: text).isEmpty
+    }
 
     static func isArchiveImprint(_ text: String) -> Bool {
         !InformationText.matches(archiveImprint, in: text.precomposedStringWithCompatibilityMapping).isEmpty
@@ -177,7 +190,13 @@ enum PublicationInformation {
         func read(_ source: PaperText, isCitation: Bool = false) {
             let raw = source.text
             let evidence = PaperEvidence(source)
-            for (kind, pattern) in rules {
+            let meeting = InformationText.captures(proceedingsName, in: raw, group: 1).first
+            if let meeting {
+                let name = meeting.replacingOccurrences(of: #"(\d)\s+(st|nd|rd|th)\b"#, with: "$1$2",
+                                                       options: .regularExpression)
+                add(.conference, name, evidence)
+            }
+            for (kind, pattern) in rules where kind != .conference || meeting == nil {
                 for value in InformationText.captures(pattern, in: raw, group: 1) { add(kind, value, evidence) }
             }
             if let venue = InformationText.captures(publicationLine, in: raw, group: 1).first,
@@ -228,10 +247,10 @@ enum PublicationInformation {
                 (section.blocks ?? []).filter { $0.region.pageIndex == 0 && $0.block.kind == .paragraph }
             }
             let hasCover = frontBlocks.contains { block in
-                !InformationText.matches(onlineCover, in: block.block.text ?? "").isEmpty
+                isOnlineCover(block.block.text ?? "")
             }
             let recommendationsY = hasCover ? frontBlocks.filter {
-                !InformationText.matches(recommendedArticles, in: $0.block.text ?? "").isEmpty
+                isRecommendation($0.block.text ?? "")
             }.map { $0.region.bounds.minY }.min() : nil
             if let recommendationsY {
                 let own = frontBlocks.filter { $0.region.bounds.midY < recommendationsY }
@@ -241,7 +260,20 @@ enum PublicationInformation {
                     guard section.kind != .references else { return [] }
                     return (section.blocks ?? []).filter { $0.region.pageIndex == 1 && $0.region.bounds.midY < height * 0.30 }
                 }
-                if ids.count == 1, let cover = coverDOI(in: own, nextPage: nextPage) {
+                // OCR may merge indexing badges and a masthead into the same block.
+                // Only take a standalone journal line corroborated above the article on page two.
+                for block in own where block.region.bounds.minY < height * 0.10 {
+                    for line in block.block.sourceLines ?? [] {
+                        guard !InformationText.matches(journalName, in: line.text).isEmpty,
+                              let repeated = nextPage.first(where: {
+                                  $0.region.bounds.midY < height * 0.13 && $0.block.text?.contains(line.text) == true
+                              }) else { continue }
+                        let region = PaperRegion(pageIndex: 0, bounds: line.bounds)
+                        let proof = PaperText(text: line.text, regions: [region] + repeated.regions)
+                        add(.journal, line.text, PaperEvidence(proof))
+                    }
+                }
+                if ids.count == 1, let cover = coverDOI(in: own, nextPage: nextPage, frontTitle: front?.title) {
                     addDOI(cover.text, evidence: PaperEvidence(cover), as: .citation)
                 }
             }
@@ -381,23 +413,29 @@ enum PublicationInformation {
         return result
     }
 
-    private static func coverDOI(in blocks: [PaperArticleBlock], nextPage: [PaperArticleBlock]) -> PaperText? {
-        let links = blocks.filter { !InformationText.matches(onlineCover, in: $0.block.text ?? "").isEmpty }
+    private static func coverDOI(in blocks: [PaperArticleBlock], nextPage: [PaperArticleBlock], frontTitle: PaperText?) -> PaperText? {
+        let links = blocks.filter { isOnlineCover($0.block.text ?? "") }
         guard links.count == 1, let link = links.first, let text = link.block.text,
               let url = InformationText.captures(InformationText.url, in: text).first, text.hasSuffix(url),
               let components = URLComponents(string: url), components.query == nil, components.fragment == nil,
-              let doi = InformationText.normalizedDOI(url), components.path.lowercased() == "/" + doi,
-              let byline = blocks.filter({ $0.region.bounds.maxY <= link.region.bounds.minY })
-                .max(by: { $0.region.bounds.maxY < $1.region.bounds.maxY }), let bylineText = byline.block.text
-        else { return nil }
-        // The cover merges the title with its byline. The article repeats that title on the next page.
-        let compact = bylineText.filter { !$0.isWhitespace }
-        guard let title = nextPage.first(where: { block in
-            guard let text = block.block.text,
-                  let name = InformationText.captures(coverTitleLine, in: text, group: 1).first else { return false }
-            return compact.hasPrefix(name.filter { !$0.isWhitespace })
-        }) else { return nil }
-        return PaperText(text: text, regions: link.regions + byline.regions + title.regions)
+              let doi = InformationText.normalizedDOI(url), components.path.lowercased() == "/" + doi else { return nil }
+        let byline = blocks.filter({ $0.region.bounds.maxY <= link.region.bounds.minY })
+                .max(by: { $0.region.bounds.maxY < $1.region.bounds.maxY })
+        // A recognized cover title has already been lifted out of the paragraph stream.
+        let compact = byline?.block.text?.filter { !$0.isWhitespace } ?? ""
+        for block in nextPage {
+            guard let heading = block.block.text,
+                  let name = InformationText.captures(coverTitleLine, in: heading, group: 1).first else { continue }
+            let expected = name.filter { !$0.isWhitespace }
+            if let frontTitle, frontTitle.text.filter({ !$0.isWhitespace }) == expected,
+               frontTitle.regions.contains(where: { $0.pageIndex == 0 && $0.bounds.maxY <= link.region.bounds.minY }) {
+                return PaperText(text: text, regions: link.regions + frontTitle.regions + block.regions)
+            }
+            if let byline, compact.hasPrefix(expected) {
+                return PaperText(text: text, regions: link.regions + byline.regions + block.regions)
+            }
+        }
+        return nil
     }
 
     private static func joinedHeader(_ first: PaperArticleBlock, _ second: PaperArticleBlock,

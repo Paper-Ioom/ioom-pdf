@@ -73,7 +73,7 @@ struct PageLayout {
     private let reflow: WordReflow
 
     init(lines: [TextLine], size: CGSize, topLimit: CGFloat = 0, bottomLimit: CGFloat? = nil,
-         preferredGutter: CGFloat? = nil) {
+         preferredGutter: CGFloat? = nil, ligatureSource: CGPDFPage? = nil) {
         let lines = Self.uniqueSourceLines(lines)
         self.size = size
         self.topLimit = topLimit
@@ -98,7 +98,10 @@ struct PageLayout {
             split = nil
             columns = [fullWidth]
         }
-        self.lines = Self.mergeFragments(lines, split: split).filter { !Self.isPageNumber($0, height: size.height) }
+        var merged = Self.mergeFragments(lines, split: split).filter { !Self.isPageNumber($0, height: size.height) }
+        // A font change at the ligature can split one word across two PDF selections.
+        if let ligatureSource { PrintedLigatures.repair(&merged, on: ligatureSource) }
+        self.lines = merged
     }
 
     func column(for rect: CGRect) -> Int? {

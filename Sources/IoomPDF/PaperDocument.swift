@@ -202,7 +202,6 @@ public final class PaperDocument {
             }
             let geometry = try PageGeometry(page: page, index: index)
             var lines = nativeLines(page, geometry: geometry)
-            if recognizeFront, let reference = page.pageRef { PrintedLigatures.repair(&lines, on: reference) }
             lines = PageLayout.recoverSpanningFragment(in: lines, size: geometry.size) {
                 guard let data = try? pdfRegion(page: index, bounds: geometry.bounds),
                       let redrawn = PDFDocument(data: data), let native = redrawn.page(at: 0),
@@ -252,7 +251,8 @@ public final class PaperDocument {
             if !usedOCR && recognizeFront {
                 Byline.repairBylineGlyphs(&lines, size: geometry.size, characters: readCharacters)
             }
-            let initial = recognizeFront ? PageLayout(lines: lines, size: geometry.size) : nil
+            let initial = recognizeFront ? PageLayout(lines: lines, size: geometry.size,
+                                                       ligatureSource: usedOCR ? nil : page.pageRef) : nil
             let front = initial?.recognizeFrontMatter(metadataTitle: frontMetadata.title, metadataAuthor: frontMetadata.author,
                                                       scanned: usedOCR, characters: readCharacters)
             if let front {
@@ -291,6 +291,9 @@ public final class PaperDocument {
             }
             if !recognizeFront, !usedOCR, let reference = page.pageRef {
                 PrintedLigatures.repair(&evidence, on: reference)
+            }
+            if !recognizeFront {
+                AddressColumns.separate(&evidence, width: geometry.size.width, characters: readCharacters)
             }
             return (result, front, evidence)
         }

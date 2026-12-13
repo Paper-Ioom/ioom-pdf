@@ -3,7 +3,7 @@ import Foundation
 
 extension FrontMatterExtraction {
     func resolvingRoster(in pages: inout [PaperPage], lines: [[TextLine]] = []) -> PaperFrontMatter {
-        if let collaboration { return collaboration.resolve(front, pages: &pages, lines: lines) }
+        if let collaboration = collaboration ?? CollaborationRoster.deferred(front) { return collaboration.resolve(front, pages: &pages, lines: lines) }
         var result = front
         for i in pages.indices.dropFirst() {
             let extended = result.continuingRoster(on: &pages[i], source: lines.indices.contains(i) ? lines[i] : [])

@@ -55,7 +55,9 @@ struct CollaborationRoster {
         }) {
             let height = lines[i].bounds.height
             let rows = collect(lines[i...], grouped: false, height: height)
-            if rows.count >= 8, let end = rows.last, end.bounds.maxY > layout.size.height * 0.7,
+            let follows = rows.last.flatMap { end in lines.first { $0.bounds.midY > end.bounds.maxY } }
+            let hasTable = follows.map { $0.text.hasPrefix("1") && isAuthorAffiliation(String($0.text.dropFirst())) } ?? false
+            if rows.count >= 8, let end = rows.last, end.bounds.maxY > layout.size.height * 0.7 || hasTable,
                Byline.numbered(Byline.joined(rows), recovering: true).count >= 30 {
                 return Self(team: "", grouped: false, height: height, byline: Byline(rows: rows))
             }
@@ -69,7 +71,7 @@ struct CollaborationRoster {
             let row = input[i]
             let text = row.text
             if row.bounds.height > height * 3 { continue }
-            if text.hasPrefix("Article number, page") { break }
+            if text.hasPrefix("Draft version ") || text.contains("@") || text.hasPrefix("Article number, page") || text.allSatisfy(\.isNumber) { break }
             if !grouped, let prior = result.last, abs(prior.bounds.midY - row.bounds.midY) < height * 0.33 {
                 result.append(row)
                 continue
@@ -80,6 +82,9 @@ struct CollaborationRoster {
                 continue
             } // vertical margin stamp
             if !InformationText.matches(end, in: text).isEmpty { break }
+            if !grouped, text.hasPrefix("1 "), text.dropFirst(2).first?.isUppercase == true { break }
+            if !grouped, text.hasPrefix("1"), text.dropFirst().first?.isUppercase == true,
+               isAuthorAffiliation(String(text.dropFirst())) { break }
             if !grouped, text.first?.isNumber == true,
                text.range(of: #"^\d+\s+\p{Lu}\p{Ll}{2,}"#, options: .regularExpression) != nil { break }
             if isRosterEnd(text) {
@@ -93,7 +98,7 @@ struct CollaborationRoster {
             }
             if let previous = result.last, row.bounds.minY - previous.bounds.maxY > height * 2.5 { break }
             // Prose may follow the last author without an abstract heading.
-            if text.hasSuffix("."), text != "et al.", text.split(separator: " ").contains(where: {
+            if text.hasSuffix("."), text != "et al.", text.filter(\.isNumber).count < 2, text.split(separator: " ").contains(where: {
                 $0.count > 3 && $0.first?.isLowercase == true
             }) { break }
             if grouped {
@@ -108,6 +113,17 @@ struct CollaborationRoster {
         return result
     }
 
+    /// A group named on the opening page can repeat as a heading above
+    /// a numbered roster. Never infer a roster from a passing citation.
+    static func deferred(_ front: PaperFrontMatter) -> Self? {
+        guard let authors = front.authors, authors.count == 1, let name = authors.first?.name,
+              let byline = front.byline, let box = byline.regions.first?.bounds,
+              let match = InformationText.matches(label, in: name).first,
+              InformationText.capture(match, 1, in: name) == name else { return nil }
+        return Self(team: name, atEnd: true, grouped: false, height: box.height,
+                    byline: Byline(authors: authors))
+    }
+
     func resolve(_ front: PaperFrontMatter, pages: inout [PaperPage], lines: [[TextLine]]) -> PaperFrontMatter {
         guard let first = front.byline else { return front }
         var rows = byline.rows
@@ -117,11 +133,12 @@ struct CollaborationRoster {
         if atEnd {
             for i in lines.indices.dropFirst().reversed() {
                 let header = team.lowercased()
-                guard let pos = lines[i].firstIndex(where: { $0.text.lowercased().hasPrefix(header) }),
+                let marks = CharacterSet(charactersIn: " ,:*∗†‡⋆")
+                guard let pos = lines[i].firstIndex(where: { $0.text.lowercased().trimmingCharacters(in: marks) == header }),
                       pos + 1 < lines[i].count else { continue }
                 let start = lines[i][pos + 1]
                 let block = Self.collect(lines[i].dropFirst(pos + 1), grouped: false, height: start.bounds.height)
-                guard block.count >= 2, people(in: block).count >= 5 else { continue }
+                guard block.count >= 2, Byline.numbered(Byline.joined(Array(block.prefix(4))), recovering: true).count >= 5 else { continue }
                 rowHeight = start.bounds.height
                 rows += block
                 regions += block.map { PaperRegion(pageIndex: i, bounds: $0.bounds) }
@@ -149,7 +166,8 @@ struct CollaborationRoster {
             pages[i].removeRosterRows(block)
             if let last = block.last, last.bounds.maxY < page.size.height * 0.60 { break }
         }
-        let evidence = PaperText(text: rows.map(\.text).joined(separator: " "), regions: regions)
+        let prefix = byline.rows.isEmpty ? [first.text] : []
+        let evidence = PaperText(text: (prefix + rows.map(\.text)).joined(separator: " "), regions: regions)
         return front.replacingRoster(byline.authors + people(in: rows), evidence: evidence)
     }
 

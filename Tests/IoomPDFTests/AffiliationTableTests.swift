@@ -57,8 +57,8 @@ final class AffiliationTableTests: XCTestCase {
     func testUnresolvedOrAmbiguousMarkerNeverCreatesAnIndex() {
         let authors = row("Sam Wu1,2, Ann Lee3", 80)
         var result = front(Byline.numbered(authors.text), anchors: [authors])
-        result.affiliations = ["1", "1", "3"].map {
-            PaperAffiliation(marker: $0, name: PaperText(text: "Institute \($0)", regions: []))
+        result.affiliations = ["1", "1", "3"].map { (marker: String) in
+            PaperAffiliation(marker: marker, name: PaperText(text: "Institute \(marker)", regions: []))
         }
         let lines = [[authors, row("Abstract", 123)], [row("2. Results", 55)]]
         var parsed = pages(lines)
@@ -171,5 +171,124 @@ final class AffiliationTableTests: XCTestCase {
         XCTAssertEqual(page.blocks.count, 3)
         page.removeRosterRows([left, right, edited])
         XCTAssertEqual(page.blocks.compactMap { $0.text }, [prose.text])
+    }
+
+    func testGridRequiresCompleteRowsAndKeepsReadingOrder() throws {
+        let left = row("Ann Lee", 82, x: 100, width: 80)
+        let right = row("Sam Yu", 82, x: 390, width: 80)
+        let north = row("North University", 96, x: 70, width: 140)
+        let south = row("South University", 96, x: 360, width: 140)
+        let rows = [right, left, north, south]
+        let grid = try XCTUnwrap(BylineLayout.detect(rows[...], characters: { _ in [] }))
+        XCTAssertEqual(grid.byline.authors.map(\.name), ["Ann Lee", "Sam Yu"])
+        XCTAssertEqual(grid.byline.authors.map(\.affiliationIndices), [[0], [1]])
+        XCTAssertEqual(grid.addresses.map(\.name.text), ["North University", "South University"])
+        XCTAssertNil(BylineLayout.detect(rows.dropLast(), characters: { _ in [] }))
+        XCTAssertNil(BylineLayout.detect((rows + [row("May Chen", 115)])[...], characters: { _ in [] }))
+    }
+
+    func testSharedAddressNeedsInstitutionalEvidence() {
+        let names = row("Ann Lee, Sam Yu", 80)
+        let institution = row("West University", 95)
+        for address in [institution, row("Highlights", 95)] {
+            let lines = [[names, address, row("Abstract", 113)]]
+            var article = front(authorNames(names.text), anchors: [names])
+            var parsed = pages(lines)
+            article.resolveAffiliations(lines: lines, pages: &parsed)
+            if address.text == institution.text {
+                XCTAssertEqual(article.authors?.map(\.affiliationIndices), [[0], [0]])
+                XCTAssertEqual(article.affiliations?.first?.name.text, address.text)
+            } else {
+                XCTAssertNil(article.affiliations)
+                XCTAssertEqual(parsed[0].blocks.count, 3)
+            }
+        }
+    }
+
+    func testSymbolsResolveByLegendNotByOccurrenceOrder() throws {
+        let names = row("Ann Leeβ, Sam Yuαβ, Mia Parkα", 80)
+        let a = row("α West University", 95)
+        let b = row("β East Institute", 110)
+        let rows = [names, a, b]
+        let layout = try XCTUnwrap(BylineLayout.detect(rows[...], characters: { _ in [] }))
+        XCTAssertEqual(layout.byline.authors.map(\.affiliationIndices), [[1], [0, 1], [0]])
+        XCTAssertNil(BylineLayout.detect([names, a, a][...], characters: { _ in [] }))
+        XCTAssertNil(BylineLayout.detect([names, a, row("β Equal contribution", 110)][...], characters: { _ in [] }))
+    }
+
+    func testOrderedTableSkipsPostalNumberButAllowsAttachedLabels() {
+        let names = row("Ann Lee1,2, Sam Yu3,21", 81)
+        var article = front(Byline.numbered(names.text), anchors: [names])
+        let lines = [[names, row("1North College, 2East Institute, 3 Place des Arts", 95),
+                      row("3West University", 109), row("Abstract", 126)]]
+        var parsed = pages(lines)
+        article.resolveAffiliations(lines: lines, pages: &parsed)
+        XCTAssertEqual(article.affiliations?.map(\.name.text),
+                       ["North College", "East Institute, 3 Place des Arts", "West University"])
+        XCTAssertEqual(article.authors?.map(\.affiliationIndices), [[0, 1], [2]])
+    }
+
+    func testContactAndRepeatedMarkersDoNotTruncateOrDuplicateLinks() {
+        let names = row("Ann Lee1,1, Sam Yu2", 80)
+        let contact = row("1 North University; ann@example.org", 95)
+        let lines = [[names, contact, row("2 West Institute", 109), row("Abstract", 125)]]
+        var article = front(Byline.numbered(names.text), anchors: [names])
+        var parsed = pages(lines)
+        article.resolveAffiliations(lines: lines, pages: &parsed)
+        XCTAssertEqual(article.authors?.map(\.affiliationIndices), [[0], [1]])
+        XCTAssertEqual(article.affiliations?.map(\.name.text), ["North University", "West Institute"])
+        XCTAssertTrue(parsed[0].blocks.contains { $0.text == contact.text })
+    }
+
+    func testTableResumesBelowProseOnlyWithConsecutiveNumbers() {
+        let names = row("Ann Lee1, Sam Yu3,25", 664)
+        let first = [names, row("1 National University", 687), row("2 West Institute", 701)]
+        let sentences = (0..<6).map { row("Text in the main body.", 60 + CGFloat($0) * 12, width: 210) }
+        let third = row("3 East College", 330, width: 210)
+        for confirmed in [false, true] {
+            let tail = sentences + [third] + (confirmed ? [row("4 South College", 344, width: 210)] : [])
+            let lines = [first, tail]
+            var parsed = pages(lines)
+            var article = front(Byline.numbered(names.text), anchors: [names])
+            article.resolveAffiliations(lines: lines, pages: &parsed)
+            XCTAssertEqual(article.affiliations?.count, confirmed ? 4 : 2)
+            XCTAssertEqual(parsed[1].blocks.count, confirmed ? sentences.count : tail.count)
+        }
+    }
+
+    func testRepeatedTeamHeadingRequiresNumberedRoster() throws {
+        let team = row("The North Lake Collaboration", 96)
+        let article = front(authorNames(team.text), anchors: [team])
+        let roster = try XCTUnwrap(CollaborationRoster.deferred(article))
+        let end = [row(team.text + ",", 60), row("Ann Lee1, Sam Yu2, May Chen1,", 75),
+                   row("Ana Wu1, Joe Hill2, Sam Wang1", 90)]
+        let lines = [[team], end]
+        var parsed = pages(lines)
+        let resolved = roster.resolve(article, pages: &parsed, lines: lines)
+        XCTAssertEqual(resolved.authors?.count, 7)
+        XCTAssertEqual(resolved.byline?.text.hasPrefix(team.text), true)
+        let quoted = [[team], [row(team.text + " reported earlier results.", 60)] + end.dropFirst()]
+        var untouched = pages(quoted)
+        XCTAssertEqual(roster.resolve(article, pages: &untouched, lines: quoted).authors?.count, 1)
+        XCTAssertEqual(untouched[1].blocks.count, 3)
+    }
+
+    func testAccentFragmentsAreJoinedOnlyForTouchingSelections() {
+        let first = row("Trˇ", 130, width: 12)
+        let last = row("za ˇska 25", 130, x: 80)
+        XCTAssertEqual(Byline.joined(Byline.joinAccentFragments([last, first])), "Tržaška 25")
+        XCTAssertEqual(Byline.joinAccentFragments([first, row("za", 130, x: 360)]).count, 2)
+        XCTAssertEqual(Byline.normalizedAccents("Nguy˜ˆen"), "Nguyễn")
+    }
+
+    func testCityAndPostalCodeContinueDepartmentAddress() {
+        let people = [row("Ann Li a@example.org", 80), row("Sam Wu s@example.org", 94)]
+        let lines = [people + [row("Example University, Engineering Department", 107, width: 220),
+                               row("Seoul 02841, Korea", 121), row("Abstract", 138)]]
+        var result = front(people.compactMap(Byline.emailAuthor), anchors: people)
+        var parsed = pages(lines)
+        result.resolveAffiliations(lines: lines, pages: &parsed)
+        XCTAssertEqual(result.affiliations?.map(\.name.text), ["Example University, Engineering Department Seoul 02841, Korea"])
+        XCTAssertEqual(result.authors?.map(\.affiliationIndices), [[0], [0]])
     }
 }

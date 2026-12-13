@@ -9,7 +9,7 @@ struct Byline {
     private static let overprint = InformationText.pattern(#"(\p{Han})\1"#)
     private static let brokenAddress = InformationText.pattern(#"(?<=[\d*∗†‡])\s+\S+\s+\S+@\S+$"#)
     private static let affiliationNumbers = InformationText.pattern(
-        #"([*∗†‡⋆],?)?\s*([1-9]\d{0,2}(?:\s*,\s*[1-9]\d{0,2})*)\s*(?:,\s*)?([*∗†‡✉¶⋆]*)"#
+        #"([*∗†‡⋆],?)?\s*([1-9]\d{0,2}(?:\s*,\s*[1-9]\d{0,2})*)\s*(?:,\s*)?([*∗†‡§✉¶⋆]*)"#
     )
     private static let person = try! NSRegularExpression(
         pattern: #"^\p{Lu}[\p{L}\p{M}.’'\-]*(?:\s+(?:\p{Lu}[\p{L}\p{M}.’'\-]*|de|del|da|van|von|der|den|du|la|le|al|di|e)){1,7}$"#
@@ -72,8 +72,57 @@ struct Byline {
         return TextLine(text: text, bounds: row.bounds, endsInSoftHyphen: row.endsInSoftHyphen)
     }
 
+    static func columnPeople(_ row: TextLine, characters: (CGRect) -> [SpatialCharacter]) -> [[PaperAuthor]] {
+        let glyphs = characters(row.bounds).sorted { $0.bounds.minX < $1.bounds.minX }
+        var cells: [[SpatialCharacter]] = []
+        for glyph in glyphs {
+            if let prior = cells.last?.last, glyph.bounds.minX - prior.bounds.maxX <= row.bounds.height * 0.57 {
+                cells[cells.count - 1].append(glyph)
+            } else { cells.append([glyph]) }
+        }
+        return cells.map { authorNames(spatialText($0)) }
+    }
+
     static func named(_ name: String) -> Bool {
         !InformationText.matches(person, in: name).isEmpty && !isAuthorAffiliation(name)
+    }
+
+    /// An accent can change the selection's baseline enough to reverse
+    /// the two fragments of an address. Require touching boxes and a letter.
+    static func joinAccentFragments(_ rows: [TextLine]) -> [TextLine] {
+        var result: [TextLine] = []
+        for row in rows {
+            if let prior = result.last, abs(prior.bounds.midY - row.bounds.midY) < 2 {
+                let (left, right) = prior.bounds.minX < row.bounds.minX ? (prior, row) : (row, prior)
+                if endsWithAccent(left.text), right.text.first?.isLowercase == true,
+                   abs(left.bounds.maxX - right.bounds.minX) < 5,
+                   let merged = TextLine(text: left.text + right.text, bounds: left.bounds.union(right.bounds)) {
+                    result[result.count - 1] = merged
+                    continue
+                }
+            }
+            result.append(row)
+        }
+        return result
+    }
+
+    // PDFKit may break an accented name into overlapping fragments or
+    // emit a right-aligned email as its own cell on the same baseline.
+    static func joinContactFragments(_ rows: [TextLine]) -> [TextLine] {
+        var result: [TextLine] = []
+        for row in rows {
+            guard row.text.contains("@"), let left = result.last, !left.text.contains("@"),
+                  abs(left.bounds.midY - row.bounds.midY) <= 2,
+                  left.bounds.minX < row.bounds.minX,
+                  endsWithAccent(left.text) || (!row.text.contains(" ") && named(normalizedAccents(left.text))),
+                  let combined = TextLine(text: joined([left, row]), bounds: left.bounds.union(row.bounds)),
+                  emailAuthor(combined) != nil else {
+                result.append(row)
+                continue
+            }
+            result[result.count - 1] = combined
+        }
+        return result
     }
 
     static func emailAuthor(_ line: TextLine) -> PaperAuthor? {
@@ -88,31 +137,50 @@ struct Byline {
         return names.count == 1 && names[0].affiliationMarkers != nil ? names[0] : nil
     }
 
+    static func endsWithAccent(_ text: String) -> Bool {
+        text.last.map { "´¨ˇ˜ˆ¸˘\u{60}".contains($0) } == true
+    }
+
     static func joined(_ rows: [TextLine]) -> String {
         var result = ""
         for row in rows {
             if result.hasSuffix("-"), row.text.first?.isLowercase == true { result.removeLast() }
-            else if let last = result.last, "´¨ˇ˜ˆ¸˘\u{60}".contains(last) { }
+            else if endsWithAccent(result) { }
             else if !result.isEmpty && !result.hasSuffix("-") { result += " " }
             result += row.text
         }
         return normalizedAccents(result)
     }
 
+    private static let accents: [Character: Character] = [
+        "´": "\u{301}", "¨": "\u{308}", "\u{60}": "\u{300}", "˜": "\u{303}",
+        "ˇ": "\u{30c}", "¸": "\u{327}", "ˆ": "\u{302}", "˘": "\u{306}"
+    ]
+    private static let spacingMarks = CharacterSet(charactersIn: String(accents.keys))
+
     static func normalizedAccents(_ text: String) -> String {
-        // TeX spacing accents precede the affected letter in the text stream.
+        guard text.rangeOfCharacter(from: spacingMarks) != nil else { return text }
+        // TeX prints outer accents first. Apply them from the base out.
         var result = ""
-        var accent: Character?
-        let marks: [Character: Character] = ["´": "\u{301}", "¨": "\u{308}", "\u{60}": "\u{300}",
-                                             "˜": "\u{303}", "ˇ": "\u{30c}", "¸": "\u{327}", "ˆ": "\u{302}", "˘": "\u{306}"]
+        var pending: [Character] = []
         for c in text {
-            if let mark = accent {
-                result.append(c == "ı" ? "i" : c)
-                result.append(mark)
-                accent = nil
-            } else if let mark = marks[c] {
-                accent = mark
-            } else { result.append(c) }
+            if let mark = accents[c] {
+                pending.append(mark)
+            } else {
+                if !pending.isEmpty {
+                    if c.isLowercase, result.last == " ", result.dropLast().last?.isLowercase == true {
+                        result.removeLast()
+                    }
+                    if pending == ["\u{327}"], result.last == "s", !c.isLetter {
+                        result.removeLast()
+                        result.append("ș")
+                        pending.removeAll()
+                    }
+                }
+                result.append(c == "ı" && !pending.isEmpty ? "i" : c)
+                result.append(contentsOf: pending.reversed())
+                pending.removeAll(keepingCapacity: true)
+            }
         }
         return result.precomposedStringWithCanonicalMapping
     }
@@ -131,6 +199,12 @@ struct Byline {
                 // In a verified long roster a damaged entry should not discard
                 // the other people. An institution or sentence remains invalid.
                 if !recovering { return [] }
+                if name.count > 3, name.first?.isLowercase == true, name.dropFirst().hasPrefix(", ") {
+                    name = String(name.dropFirst(3)) // lettered footnote after a numbered marker
+                }
+                if name.first?.isUppercase == true, name.dropFirst().hasPrefix("., ") {
+                    name.remove(at: name.index(name.startIndex, offsetBy: 2))
+                }
                 if !name.contains(" ") {
                     name = name.replacingOccurrences(of: #"(?<!Mc)(?<=[\p{Ll}.])(?=\p{Lu})"#,
                                                      with: " ", options: .regularExpression)
@@ -140,7 +214,7 @@ struct Byline {
                 let plausible = words.count <= 8 && words.contains { $0.first?.isUppercase == true }
                     && !isAuthorAffiliation(name) && words.allSatisfy { word in
                         word.allSatisfy { $0.isLetter || ".’'‐-".contains($0) }
-                            && (word.first?.isUppercase == true || word.count <= 4 || word.hasPrefix("d’") || word.hasPrefix("d\u{27}"))
+                            && (word.first?.isUppercase == true || word.count <= 4 || (word.hasPrefix("de") && word.dropFirst(2).first?.isUppercase == true) || word.hasPrefix("d’") || word.hasPrefix("d\u{27}"))
                     }
                 guard named(name) || plausible else {
                     start = range.upperBound
@@ -161,7 +235,8 @@ struct Byline {
 extension PageLayout {
     /// Recover a heading from its position above a verified byline. It need
     /// not have a larger type size than the body.
-    func titleAbove(_ first: TextLine) -> [Int]? {
+    func titleAbove(_ first: TextLine, denseRoster: Bool = false) -> [Int]? {
+        let minimum = min(bodyHeight * 0.97, first.bounds.height * (denseRoster ? 0.95 : 1.25))
         var result: [Int] = []
         var next = first
         for i in lines.indices.reversed() where lines[i].bounds.midY < first.bounds.minY {
@@ -169,7 +244,7 @@ extension PageLayout {
             if line.bounds.height > size.height * 0.1 { continue }
             let gap = next.bounds.minY - line.bounds.maxY
             guard result.count < 5, line.text.count >= 4, !line.text.contains("@"),
-                  line.bounds.height >= min(bodyHeight * 0.97, first.bounds.height * 1.25), line.bounds.minY < size.height * 0.36,
+                  line.bounds.height >= minimum, line.bounds.minY < size.height * 0.36,
                   abs(line.bounds.midX - size.width / 2) < size.width * 0.11,
                   gap > -line.bounds.height * 0.25, gap < bodyHeight * (result.isEmpty ? 5 : 2),
                   result.isEmpty || abs(line.bounds.height - next.bounds.height) < bodyHeight * 0.6,
@@ -187,13 +262,14 @@ extension PageLayout {
         if let names = contactColumns(in: head, characters: characters) { return names }
         if let names = numberedRows(in: head) { return names }
         if let names = symbolByline(in: head) { return names }
-        guard let anchor = head.first(where: { Byline.emailAuthor($0) != nil }),
+        let aligned = Byline.joinContactFragments(lines)
+        guard let anchor = aligned.first(where: { Byline.emailAuthor($0) != nil }),
               anchor.bounds.minY < size.height * 0.34 else { return institutionalRows(in: head) }
         var result = Byline()
-        for row in lines where row.bounds.midY >= anchor.bounds.midY {
+        for row in aligned where row.bounds.midY >= anchor.bounds.midY {
             if (!row.text.contains("@") && isRosterEnd(row.text)) || row.bounds.minY - (result.rows.last ?? anchor).bounds.maxY > bodyHeight * 8 { break }
             guard abs(row.bounds.minX - anchor.bounds.minX) < 9 else { continue }
-            let numbered = row.text.contains(where: \.isNumber) && !row.text.contains("@")
+            let numbered = row.text.contains(where: \.isNumber) && !row.text.contains("@") && !row.text.hasSuffix(",")
                 ? Byline.numbered(Byline.normalizedAccents(row.text)) : []
             guard let person = Byline.emailAuthor(row) ?? (numbered.count == 1 ? numbered.first : nil)
             else { continue }
@@ -210,7 +286,7 @@ extension PageLayout {
                       abs(row.bounds.minX - anchor.bounds.minX) < 6,
                       row.bounds.minY - (more.rows.last ?? last).bounds.maxY < bodyHeight * 2.5,
                       row.text.split(separator: " ").count >= 4 else { break }
-                let names = columnPeople(row, characters: characters)
+                let names = Byline.columnPeople(row, characters: characters)
                 guard names.count >= 2, names.allSatisfy({ $0.count == 1 }) else { break }
                 more.authors += names.flatMap { $0 }
                 more.rows.append(row)
@@ -221,17 +297,6 @@ extension PageLayout {
             }
         }
         return result
-    }
-
-    private func columnPeople(_ row: TextLine, characters: (CGRect) -> [SpatialCharacter]) -> [[PaperAuthor]] {
-        let glyphs = characters(row.bounds).sorted { $0.bounds.minX < $1.bounds.minX }
-        var cells: [[SpatialCharacter]] = []
-        for glyph in glyphs {
-            if let prior = cells.last?.last, glyph.bounds.minX - prior.bounds.maxX <= row.bounds.height * 0.57 {
-                cells[cells.count - 1].append(glyph)
-            } else { cells.append([glyph]) }
-        }
-        return cells.map { authorNames(spatialText($0)) }
     }
 
     // A repeated name / institution pattern is sufficient even on papers
@@ -306,7 +371,7 @@ extension PageLayout {
                       (0...bodyHeight * 1.4).contains(head[index + 1].bounds.minY - row.bounds.maxY)
                 else { continue }
             }
-            let people = columnPeople(row, characters: characters)
+            let people = Byline.columnPeople(row, characters: characters)
             guard people.count >= 2, people.allSatisfy({ $0.count == 1 }) else { continue }
             result.rows.append(row)
             result.authors += people.flatMap { $0 }

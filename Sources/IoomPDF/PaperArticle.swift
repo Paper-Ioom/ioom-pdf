@@ -154,6 +154,7 @@ extension PaperDocument {
         var pages = parsed.map(\.page)
         let rows = parsed.map(\.lines)
         var front = parsed.first?.frontMatter?.resolvingRoster(in: &pages, lines: rows)
+        if front == nil { front = BylineLayout.afterCover(rows, pages: &pages) }
         front?.separateRunOnNames(in: rows)
         front?.resolveAffiliations(lines: rows, pages: &pages)
         var article = assembleArticle(pages, front: front,

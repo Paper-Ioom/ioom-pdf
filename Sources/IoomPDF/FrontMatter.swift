@@ -110,9 +110,10 @@ extension PageLayout {
         var bylineLeadRow: Int?
         var titleWithoutNote: String?
         let collaboration = CollaborationRoster.detect(in: self)
+        var linked: BylineLayout?
         if let collaboration {
             byline = collaboration.byline
-            titleRows = titleAbove(byline.rows[0]) ?? titleRows
+            titleRows = titleAbove(byline.rows[0], denseRoster: byline.rows.count >= 8 && titleRows.isEmpty) ?? titleRows
         } else if let matched = metadataByline(in: top, title: metadataTitle, author: metadataAuthor) {
             titleRows = matched.titleRows
             titleWithoutNote = matched.titleWithoutNote
@@ -125,6 +126,10 @@ extension PageLayout {
             titleRows = [introduced.title]
             byline = introduced.byline
             bylineLeadRow = introduced.lead
+        }
+        if !scanned, collaboration == nil, let last = titleRows.last {
+            linked = BylineLayout.detect(lines.dropFirst(last + 1), characters: characters)
+            if let linked { byline = linked.byline }
         }
         // Find the byline independently. A strong roster is also an upper bound on
         // the title, even when the paper uses the same type size for both.
@@ -153,7 +158,7 @@ extension PageLayout {
                     byline = existing
                 }
             }
-            if collaboration == nil, byline.authors.count >= 3, byline.authors.allSatisfy({ $0.email != nil }),
+            if linked == nil, collaboration == nil, byline.authors.count >= 3, byline.authors.allSatisfy({ $0.email != nil }),
                abstractIndex == nil, let anchor = byline.rows.first {
                 // A roster can span the page with address blocks interleaved between authors.
                 for line in lines where line.bounds.minY > titleEnd && line.bounds.midY >= limit {
@@ -166,7 +171,7 @@ extension PageLayout {
             }
             let hasSeparatedNames = byline.rows.contains { $0.text.contains("・") }
             let affiliationLimit = hasSeparatedNames && abstractIndex == nil ? size.height * 0.4 : limit
-            for index in top where lines[index].bounds.minY > titleEnd + 2 && lines[index].bounds.maxY < affiliationLimit {
+            for index in top where linked == nil && lines[index].bounds.minY > titleEnd + 2 && lines[index].bounds.maxY < affiliationLimit {
                 let line = lines[index]
                 guard !byline.rows.contains(where: { $0.bounds.intersects(line.bounds) }) else { continue }
                 if !byline.authors.isEmpty && matches(correspondenceLabel, line.text) {
@@ -231,7 +236,7 @@ extension PageLayout {
         let bottom = lines.indices.filter { lines[$0].bounds.minY >= size.height * 0.70 }
         var notes: [Int] = []
         var publication: [Int] = []
-        if !byline.authors.isEmpty && collaboration == nil {
+        if linked == nil && !byline.authors.isEmpty && collaboration == nil {
             if let start = bottom.first(where: { index in
                 let line = lines[index].text
                 return line.range(of: #"^[*†‡§]\s*(?:This work|Work (?:done|performed)|Equal contribution|Both authors)"#,
@@ -346,8 +351,9 @@ extension PageLayout {
                     return value.contains(where: \.isWhitespace) ? nil : String(value)
                 }.first
             return PaperAuthor(name: name, affiliationMarkers: author.affiliationMarkers,
-                               noteMarkers: author.noteMarkers, isCorresponding: mentioned ? true : nil, email: email ?? author.email,
-                               orcid: author.orcid)
+                               affiliationIndices: author.affiliationIndices, noteMarkers: author.noteMarkers,
+                               isCorresponding: mentioned ? true : nil, email: email ?? author.email,
+                               contributionGroups: author.contributionGroups, orcid: author.orcid)
         }
         let abstract = abstractLines.isEmpty ? nil : PaperText(text: joinProse(abstractLines),
                                                                regions: content(abstractRows)?.regions ?? [])
@@ -368,13 +374,15 @@ extension PageLayout {
                 title = PaperText(text: prefix.joined() + original.text[colon...], regions: original.regions)
             }
         }
+        if let linked { affiliations = linked.addresses }
         let front = PaperFrontMatter(title: title, doi: doi, byline: bylineText,
                                      authors: authors.isEmpty ? nil : authors,
                                      affiliations: affiliations.isEmpty ? nil : affiliations,
                                      authorNotes: noteParts?.notes, correspondence: correspondence,
                                      publication: content(publication), abstract: abstract, keywords: content(keywordRows),
                                      abstractHeading: abstract == nil ? nil : abstractHeading)
-        return FrontMatterExtraction(front: front, boxes: used.map { lines[$0].bounds } + byline.rows.map(\.bounds),
+        let boxes = used.map { lines[$0].bounds } + byline.rows.map(\.bounds)
+        return FrontMatterExtraction(front: front, boxes: boxes + (linked?.addressRows.map(\.bounds) ?? []),
                                      collaboration: collaboration)
     }
 

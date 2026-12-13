@@ -7,6 +7,7 @@ extension PaperFrontMatter {
     mutating func resolveAffiliations(lines: [[TextLine]], pages: inout [PaperPage]) {
         guard var people = authors, let byline, let anchor = byline.regions.last,
               lines.indices.contains(anchor.pageIndex), lines.count == pages.count else { return }
+        guard !people.contains(where: { $0.affiliationIndices != nil }) else { return }
         let markers = Set(people.flatMap { $0.affiliationMarkers ?? [] })
         if markers.isEmpty {
             resolveGroups(people: &people, byline: byline, lines: lines, pages: &pages)
@@ -53,9 +54,9 @@ extension PaperFrontMatter {
 }
 
 private final class AddressTable {
-    private static let number = try! NSRegularExpression(pattern: #"(?:(?<!\d)|(?<=\d{5}))([1-9]\d{0,2})\s*(?=[\p{Lu}\p{Han}]|\p{Ll}{1,3}\p{Lu})"#)
+    private static let number = try! NSRegularExpression(pattern: #"(?:(?<!\d)|(?<=\d{5}))([1-9]\d{0,2})\s*(?=[´¨ˇ˜ˆ¸˘\p{Lu}\p{Han}]|\p{Ll}{1,3}\p{Lu})"#)
     private static let stop = InformationText.pattern(
-        #"^(?:[*∗⋆†‡¶§]|Editor:|Correspond(?:ence|ing)|Received\b|Published by|DOI:|Submitted|Abstract\b|Keywords\b|摘要|关键词|©|https?://|arXiv:|\d+\. +[A-Z])"#)
+        #"^(?:[a-z]?formerly at:|\(Dated:|[*∗⋆†‡¶§]|Editor:|Correspond(?:ence|ing)|Received\b|Published by|DOI:|Submitted|Abstract\b|Keywords\b|摘要|关键词|©|https?://|arXiv:|\d+\. +[A-Z])"#)
     private static let separator = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ",;，；"))
     private let last: Int
     private var number = 0
@@ -70,13 +71,13 @@ private final class AddressTable {
     func removeRows(in pages: inout [PaperPage]) {
         for (index, rows) in used {
             // A correspondence address can share a PDF line with the last label.
-            pages[index].removeRosterRows(rows.filter { !$0.text.contains(" ¶") && !$0.text.contains(" ✉") })
+            pages[index].removeRosterRows(rows.filter { !$0.text.contains(" ¶") && !$0.text.contains(" ✉") && !$0.text.contains("@") })
         }
     }
 
     private func finish() {
         let joined = parts.reduce(into: "") { value, part in
-            if !value.isEmpty && !value.hasSuffix("-") { value += " " }
+            if !value.isEmpty && !value.hasSuffix("-") && !Byline.endsWithAccent(value) { value += " " }
             value += part
         }
         let text = Byline.normalizedAccents(joined)
@@ -93,9 +94,24 @@ private final class AddressTable {
     // run of narrow lines. A centered full-width list must stay in y order.
     private func ordered(_ rows: [TextLine], width: CGFloat) -> [TextLine] {
         let mid = width / 2
-        guard last >= 20, rows.filter({ $0.bounds.maxX <= mid + 2 }).count >= 4,
+        guard last >= 20,
+              rows.prefix(12).filter({ $0.bounds.maxX <= mid + 2 }).count >= 2,
+              rows.prefix(12).filter({ $0.bounds.minX >= mid - 2 }).count >= 2,
+              rows.filter({ $0.bounds.maxX <= mid + 2 }).count >= 4,
               rows.filter({ $0.bounds.minX >= mid - 2 }).count >= 4 else { return rows }
-        return rows.filter { $0.bounds.midX < mid } + rows.filter { $0.bounds.midX >= mid }
+        let left = rows.filter { $0.bounds.midX < mid }
+        var right = rows.filter { $0.bounds.midX >= mid }
+        // The footnotes may start at different heights. Body lines preceding
+        // the right column are separated from the table by a vertical gap.
+        if number > 0, let first = right.firstIndex(where: {
+            $0.text.first?.isNumber == true && isAuthorAffiliation($0.text) &&
+                Int($0.text.prefix(while: \.isNumber)).map { $0 > number && $0 <= last } == true
+        }), first >= 5 {
+            if let gap = (1...first).last(where: {
+                right[$0].bounds.minY - right[$0-1].bounds.maxY > right[$0].bounds.height
+            }) { right.removeFirst(gap) }
+        }
+        return left + right
     }
 
     func read(after anchor: PaperRegion, lines: [[TextLine]], pages: [PaperPage]) -> [PaperAffiliation]? {
@@ -116,30 +132,42 @@ private final class AddressTable {
         }
         scan: for i in lines.indices.dropFirst(start) {
             if number == 0 && !deferred && i > first + 1 { break }
-            var rows = lines[i].filter {
+            let rows = lines[i].filter {
                 (i != first || $0.bounds.midY > anchor.bounds.midY + 1) &&
                     !$0.text.hasPrefix("Article number, page") &&
                     !($0.bounds.minY > pages[i].size.height * 0.85 && $0.text.hasPrefix("Published by"))
             }
-            // Full-width prose above a two-column footnote table can precede
-            // either column. Anchor a continuation with its next actual ID.
-            if last >= 20, !deferred, let head = rows.first(where: {
-                $0.text.range(of: "(?<![0-9])\(number + 1) +[A-Z]", options: .regularExpression) != nil
-            }), head.bounds.width < pages[i].size.width * 0.5,
-               rows.prefix(while: { $0.bounds.midY < head.bounds.midY }).contains(where: { isRosterEnd($0.text) }) {
-                rows.removeAll { $0.bounds.minY < head.bounds.minY - head.bounds.height }
-            }
+            // A continuation can sit under body text in either column.
+            // Only skip prose if the expected number is followed by the next
+            // number, both in the same column of a substantial address table.
             let previous = number
-            let readingOrder = ordered(rows, width: pages[i].size.width)
-            // A short tail can wrap onto a new page. Require the expected ID
-            // near the start before treating unrelated prose as a continuation.
-            if number > 0 && !deferred && !readingOrder.prefix(5).contains(where: { row in
-                InformationText.matches(Self.number, in: row.text).contains {
-                    InformationText.capture($0, 1, in: row.text) == String(number + 1)
+            let width = pages[i].size.width
+            var tableRows = rows
+            if last >= 20, !deferred, let first = rows.firstIndex(where: {
+                $0.bounds.midX < width / 2 && $0.bounds.width < width * 0.49 &&
+                    containsLabel(number + 1, in: $0) && (number != 0 || $0.text.hasPrefix("1 "))
+            }), first >= 4,
+               rows[first...].prefix(12).contains(where: { containsLabel(number + 2, in: $0) }) {
+                let top = rows[first].bounds.minY - 8
+                tableRows.removeAll { $0.bounds.minY < top }
+            }
+            var readingOrder = ordered(tableRows, width: width)
+            if !deferred && number > 0 {
+                guard let first = readingOrder.firstIndex(where: { containsLabel(number + 1, in: $0) }) else { break }
+                if first >= 5 {
+                    guard last >= 20, readingOrder[first].bounds.width < width * 0.5,
+                          readingOrder[first...].prefix(6).contains(where: { containsLabel(number + 2, in: $0) }) else { break }
+                    readingOrder.removeFirst(first)
                 }
-            }) { break }
+            }
             for row in readingOrder {
-                let text = row.text.components(separatedBy: " ✉").first ?? row.text
+                // Contact addresses may be printed on an institution row.
+                // Preserve that row in the body if it carries additional evidence.
+                let raw = row.text
+                let text = raw.contains("@") && raw.contains(";") && !raw.prefix(while: { $0 != ";" }).contains("@")
+                    ? String(raw.prefix(while: { $0 != ";" })) : raw.components(separatedBy: " ✉").first ?? raw
+                if number > 0, raw.allSatisfy(\.isNumber), row.bounds.minY > pages[i].size.height * 0.85 { break }
+                if number > 0, text.contains("@") { break }
                 if number == 0 {
                     if !deferred && last < 30 && isRosterEnd(text) { break scan }
                     guard text.hasPrefix("1"), Self.number.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))?.range.location == 0,
@@ -159,14 +187,24 @@ private final class AddressTable {
                    text.split(separator: " ").count >= 5 { break scan }
                 let value = text.components(separatedBy: " ¶").first ?? text
                 consume(value, row: row, index: i, width: pages[i].size.width, deferred: deferred)
-                if text != value || text != row.text { break scan }
+                if text != value || (text != raw && !raw.contains("@")) { break scan }
             }
             if number == last || (previous > 0 && number == previous) { break }
         }
         finish()
+        if last == number + 1, let page = used.keys.max(),
+           lines[page].contains(where: {
+               $0.text.hasPrefix("\(last) ") && $0.text.localizedCaseInsensitiveContains("correspondence")
+           }) { note = String(last) }
         guard output.count >= 2, output.first?.marker == "1", output[1].marker == "2",
               output.contains(where: { isAuthorAffiliation($0.name.text) }) || output.count >= 3 else { return nil }
         return output
+    }
+
+    private func containsLabel(_ label: Int, in row: TextLine) -> Bool {
+        InformationText.matches(Self.number, in: row.text).contains {
+            InformationText.capture($0, 1, in: row.text) == String(label)
+        }
     }
 
     private func consume(_ value: String, row: TextLine, index i: Int, width: CGFloat, deferred: Bool) {
@@ -181,6 +219,12 @@ private final class AddressTable {
             let gap = deferred && code > number + 1 && range.lowerBound == value.startIndex &&
                 (used[i]?.last.map { $0.bounds.midY > row.bounds.midY } ?? true)
             guard code == number + 1 || gap else { continue }
+            // In long lists a single physical line can contain a street
+            // number. A merged line normally joins the label to the preceding
+            // address without whitespace. Do not split on "5 Place ..." or "2RD".
+            if last > 20, range.lowerBound > cursor, value[value.index(before: range.lowerBound)].isWhitespace,
+               !value[..<range.lowerBound].hasSuffix("; "),
+               value[range].hasSuffix(" ") || !value[..<range.lowerBound].hasSuffix(", ") { continue }
             // Avoid interpreting the digit in a postal code like M5S
             // as an inline label. Large tables usually use a space.
             if last > 20, range.lowerBound > cursor, !value[range].hasSuffix(" "),
@@ -260,8 +304,12 @@ extension PaperFrontMatter {
     private mutating func resolveGroups(people: inout [PaperAuthor], byline: PaperText,
                                         lines: [[TextLine]], pages: inout [PaperPage]) {
         let anchors = byline.regions
-        guard people.count >= 2, people.contains(where: { $0.email != nil }),
+        guard people.count >= 2,
               let first = anchors.first, let last = anchors.last else { return }
+        if !people.contains(where: { $0.email != nil }) {
+            resolveSharedAddress(people: &people, anchors: anchors, lines: lines, pages: &pages)
+            return
+        }
         let onePerLine = anchors.count == people.count
         var groups: [(Range<Int>, Int, [TextLine])] = []
         var start = 0
@@ -269,11 +317,16 @@ extension PaperFrontMatter {
             let page = anchor.pageIndex
             let next = i + 1 < anchors.count && anchors[i + 1].pageIndex == page ? anchors[i + 1].bounds.midY : .infinity
             var address: [TextLine] = []
-            for row in lines[page] where row.bounds.midY > anchor.bounds.midY && row.bounds.midY < next {
+            let between = lines[page].filter { $0.bounds.midY > anchor.bounds.midY && $0.bounds.midY < next }
+            for row in Byline.joinAccentFragments(between) {
                 if row.text.count == 1 && "´¨ˇ˜ˆ¸˘".contains(row.text) { continue }
+                let postal = !address.isEmpty && row.text.first?.isNumber == true &&
+                    row.text.split(separator: " ").first?.allSatisfy(\.isNumber) == true &&
+                    row.text.count < 80
                 guard !isRosterEnd(row.text), !row.text.contains("@"), !row.text.contains(":"),
-                      (!row.text.hasSuffix(".") || row.text.hasSuffix("U.S.")),
-                      (Byline.normalizedAccents(row.text).first?.isUppercase == true ||
+                      !Byline.endsWithAccent(row.text),
+                      (!row.text.hasSuffix(".") || isAuthorAffiliation(row.text) || row.text.hasSuffix("U.S.")),
+                      (postal || Byline.normalizedAccents(row.text).first?.isUppercase == true ||
                         (row.text.contains(".") && row.text.contains(","))),
                       abs(row.bounds.minX - first.bounds.minX) < 8,
                       row.bounds.height <= max(anchor.bounds.height, first.bounds.height) * 1.05,
@@ -294,14 +347,30 @@ extension PaperFrontMatter {
             $0.email?.lowercased().contains("@\(company).") == true
         }).count >= 2) else { return }
 
+        let individual = Set(groups.compactMap { _, _, rows in rows.count == 1 ? rows.first?.text : nil })
         var table: [PaperAffiliation] = []
         for (indices, page, address) in groups {
             var chunks: [[TextLine]] = []
             for row in address {
-                if let prior = chunks.last?.last, prior.text.contains(","), !prior.text.hasSuffix(","),
-                   prior.bounds.maxX < first.bounds.maxX - 5, row.text.contains(",") {
-                    chunks.append([row])
-                } else if chunks.isEmpty { chunks.append([row]) }
+                let newAddress: Bool
+                if let prior = chunks.last?.last {
+                    let previous = prior.text
+                    let department = previous.hasPrefix("Department") || previous.hasPrefix("School") ||
+                        previous.hasPrefix("Faculty") || previous.hasPrefix("Division")
+                    let distinct = !department && !previous.contains(",") &&
+                        (previous.contains("University") || previous.contains("Institute"))
+                    let hasNumber = previous.contains(where: \.isNumber)
+                    let nextNumber = row.text.contains(where: \.isNumber)
+                    let starts = isAuthorAffiliation(row.text) && (hasNumber || (distinct && !nextNumber))
+                    // A city and postcode before the first comma continue the
+                    // address. A second full street address can stand alone.
+                    let postal = row.text.prefix(while: { $0 != "," }).contains(where: \.isNumber)
+                    let paired = previous.contains(",") && !previous.hasSuffix(",") &&
+                        prior.bounds.maxX < first.bounds.maxX - 5 && row.text.contains(",") &&
+                        (isAuthorAffiliation(row.text) && !nextNumber || nextNumber && (!postal || hasNumber) && row.text.first?.isNumber == false)
+                    newAddress = starts || individual.contains(row.text) || paired
+                } else { newAddress = true }
+                if newAddress { chunks.append([row]) }
                 else { chunks[chunks.count - 1].append(row) }
             }
             var links: [Int] = []
@@ -318,5 +387,32 @@ extension PaperFrontMatter {
             pages[page].removeRosterRows(address)
         }
         affiliations = table
+    }
+}
+
+extension PaperFrontMatter {
+    private mutating func resolveSharedAddress(people: inout [PaperAuthor], anchors: [PaperRegion],
+                                               lines: [[TextLine]], pages: inout [PaperPage]) {
+        guard let last = anchors.last, anchors.allSatisfy({ $0.pageIndex == last.pageIndex }),
+              let first = anchors.first, last.bounds.midY - first.bounds.midY < 9 * first.bounds.height,
+              (affiliations?.count ?? 0) <= 1 else { return }
+        let page = last.pageIndex
+        let rows = lines[page].drop(while: { $0.bounds.midY <= last.bounds.midY + 2 })
+        var parts: [TextLine] = []
+        for row in rows {
+            let prior = parts.last?.bounds ?? last.bounds
+            if row.text.contains("@") || isRosterEnd(row.text) || row.bounds.minY - prior.maxY > prior.height * 1.7 { break }
+            guard parts.count < 4, row.bounds.height <= first.bounds.height * 1.15,
+                  abs(row.bounds.midX - prior.midX) < 20 || abs(row.bounds.minX - prior.minX) < 8,
+                  row.bounds.midY - prior.midY > 3, row.text.first?.isNumber != true,
+                  !row.text.contains(";"), !row.text.contains(":") else { return }
+            parts.append(row)
+        }
+        guard !parts.isEmpty, parts.filter({ isAuthorAffiliation(Byline.normalizedAccents($0.text)) }).count == 1,
+              !parts.contains(where: { $0.text.count > 120 }) else { return }
+        let name = PaperText(text: Byline.joined(parts), regions: parts.map { PaperRegion(pageIndex: page, bounds: $0.bounds) })
+        affiliations = [PaperAffiliation(marker: nil, name: name)]
+        for i in people.indices { people[i].affiliationIndices = [0] }
+        pages[page].removeRosterRows(parts)
     }
 }

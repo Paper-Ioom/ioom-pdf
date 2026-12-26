@@ -50,7 +50,7 @@ struct TextLine {
     }
 }
 
-public struct PageReadingBand: Encodable {
+public struct PageReadingBand: Codable {
     public let bounds: CGRect
     /// First column gap, retained for existing single- and two-column consumers.
     public let gutter: CGFloat?
@@ -119,16 +119,17 @@ struct PageLayout {
 
     init(lines: [TextLine], size: CGSize, topLimit: CGFloat = 0, bottomLimit: CGFloat? = nil,
          preferredGutter: CGFloat? = nil, ligatureSource: CGPDFPage? = nil) {
-        let lines = Self.uniqueSourceLines(lines)
+        var lines = Self.uniqueSourceLines(lines)
         self.size = size
         self.topLimit = topLimit
         self.bottomLimit = bottomLimit ?? size.height
-        self.sourceLines = lines
         self.reflow = WordReflow(lines.contains { $0.endsInSoftHyphen || $0.text.hasSuffix("-") || $0.text.hasSuffix("‐") }
             ? lines.map(\.text) : [])
         let prose = lines.filter { $0.text.count >= 32 && $0.bounds.height < 30 }
         let sample = prose.isEmpty ? lines : prose
         bodyHeight = Self.quantile(sample.map(\.bounds.height), at: 0.5) ?? 10
+        lines = Self.trimSharedDelimiters(lines, height: bodyHeight)
+        self.sourceLines = lines
         fullWidth = Self.textExtent(sample, default: Lane(minX: 0, maxX: size.width))
         if let gutter = preferredGutter ?? Self.findGutter(prose, width: size.width)
             ?? Self.findTableGutter(lines, width: size.width, bodyHeight: bodyHeight) {

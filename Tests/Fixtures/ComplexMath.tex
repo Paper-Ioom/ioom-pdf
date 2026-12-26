@@ -1,0 +1,42 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\ifdefined\TX\usepackage{txfonts}\fi
+\pagestyle{empty}
+\begin{document}
+\section{Normalization and estimation}
+The following examples exercise the placement of limits, accents and indices.
+The first expression excludes the current observation from the sum.
+\begin{equation}
+  p_i=\frac{\exp(\overline{z}_i/\tau)}
+  {1+\sum_{k\ne i}\exp(\overline{z}_k/\tau)}
+\end{equation}
+A normalized inner product can be computed from two feature vectors.
+\begin{equation}
+  s=\left(\frac{u_i}{\left\Vert u_i\right\Vert_2}\right)^T
+    \left(\frac{v_j}{\left\Vert v_j\right\Vert_2}\right)
+\end{equation}
+The denominator below includes a fraction inside a square root.
+\begin{equation}
+  d=\frac{x-\mu}{\sqrt{\frac{a+b}{n}+\epsilon}}
+\end{equation}
+The numerator and denominator both contain fractions in this example.
+\begin{equation}
+  r=\frac{\frac{a}{b}+\frac{c}{d}}{1+\frac{x}{y}}
+\end{equation}
+Here both endpoints belong to the same summation operator.
+\begin{equation}
+  V=\sum_{k=1}^{N}\frac{(x_k-\mu)^2}{N-1}
+\end{equation}
+A transition matrix contains two separate rows and columns.
+\begin{equation}
+  P=\begin{pmatrix} a_i & b_i \\ c_j & d_j \end{pmatrix}
+\end{equation}
+The inner variable has its own subscript and superscript.
+\begin{equation}
+  w_{D_i^s}=\alpha_{t+1}+\beta_{t-1}
+\end{equation}
+The next matrix has three distinct baselines and signed entries.
+\begin{equation}
+  B=\begin{bmatrix}1 & 0 & -1 \\ 0 & 2 & 0 \\ -1 & 0 & 1\end{bmatrix}
+\end{equation}
+\end{document}

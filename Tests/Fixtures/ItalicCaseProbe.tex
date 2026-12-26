@@ -1,0 +1,32 @@
+\documentclass[12pt]{article}
+\usepackage{amsmath}
+\ifdefined\FAMILY\usepackage{\FAMILY}\fi
+\pagestyle{empty}
+\begin{document}
+\section{An update rule}
+We first record the value at a single site.
+\begin{equation}
+  p_j=V_j+t
+\end{equation}
+The same quantity occurs in a numerator.
+\begin{equation}
+  L(x)=\frac{V_j}{1+x^2}
+\end{equation}
+Two neighbouring sites contribute to the next term.
+\begin{equation}
+  r_i=V_{i+1}^2+d_{i-1}^2
+\end{equation}
+Now consider the corresponding local measurement.
+\begin{equation}
+  p_j=v_j+t
+\end{equation}
+We introduce an independent index for the offset.
+\begin{equation}
+  p_j=\nu_j+t
+\end{equation}
+Both scales can occur in the same expression.
+\begin{equation}
+  V_i=v_{i-1}+t
+\end{equation}
+The last term is independent of the site.
+\end{document}

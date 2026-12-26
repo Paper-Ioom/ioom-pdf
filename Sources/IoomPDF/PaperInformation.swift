@@ -1,7 +1,7 @@
 import Foundation
 
-public struct PaperEvidence: Encodable {
-    public enum Source: String, Encodable {
+public struct PaperEvidence: Codable {
+    public enum Source: String, Codable {
         case page, pdfInfo, xmp
     }
 
@@ -20,8 +20,8 @@ public struct PaperEvidence: Encodable {
     }
 }
 
-public struct PaperPublicationFact: Encodable {
-    public enum Kind: String, Encodable {
+public struct PaperPublicationFact: Codable {
+    public enum Kind: String, Codable {
         case doi, arxivID, version, journal, conference, publisher, issn, isbn
         case year, volume, issue, pages, articleNumber
         case received, revised, accepted, published, publishedOnline
@@ -32,14 +32,14 @@ public struct PaperPublicationFact: Encodable {
     public internal(set) var evidence: [PaperEvidence]
 }
 
-public struct PaperDisclosure: Encodable {
-    public enum Kind: String, Encodable {
+public struct PaperDisclosure: Codable {
+    public enum Kind: String, Codable {
         case funding, acknowledgements, contributions, competingInterests, ethics, consent, registration
         case dataAvailability, codeAvailability, materialsAvailability, availability
         case impact, aiUse, copyright, license
     }
 
-    public enum Status: String, Encodable {
+    public enum Status: String, Codable {
         case declared, explicitlyNone
     }
 
@@ -50,8 +50,8 @@ public struct PaperDisclosure: Encodable {
     public internal(set) var evidence: [PaperEvidence]
 }
 
-public struct PaperResource: Encodable {
-    public enum Kind: String, Encodable {
+public struct PaperResource: Codable {
+    public enum Kind: String, Codable {
         case data, code, materials, protocolDocument, registration, supplement, unspecified
     }
 
@@ -61,14 +61,14 @@ public struct PaperResource: Encodable {
     public internal(set) var evidence: [PaperEvidence]
 }
 
-public struct PaperGrant: Encodable {
+public struct PaperGrant: Codable {
     public let articleIndex: Int
     public let funder: String
     public let identifier: String
     public internal(set) var evidence: [PaperEvidence]
 }
 
-public struct PaperInformation: Encodable {
+public struct PaperInformation: Codable {
     public let publication: [PaperPublicationFact]?
     public let bibliography: [PaperBibliographicEntry]?
     public let citations: [PaperCitation]?
@@ -98,7 +98,7 @@ public struct PaperInformation: Encodable {
         self.grants = declarations.grants.isEmpty ? nil : declarations.grants
     }
 
-    private static func articleIndices(in sections: [PaperSection]) -> [Int] {
+    static func articleIndices(in sections: [PaperSection]) -> [Int] {
         var article = 0
         return sections.enumerated().map { index, section in
             if index > 0, section.startsArticle == true { article += 1 }

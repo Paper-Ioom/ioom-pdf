@@ -15,14 +15,15 @@
 <p align="center">
   <strong>A lightweight, on-device PDF engine for scholarly papers on macOS.</strong><br>
   Parse digital and scanned papers into structured JSON or Markdown.<br>
-  <a href="https://github.com/theorionaltas/ioom-pdf/tree/v0.2">v0.2</a> · <a href="#quick-start">Quick start</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#swift-integration">Swift integration</a>
+  <a href="https://github.com/Paper-Ioom/ioom-pdf/tree/v0.3.9">v0.3.9</a> · <a href="#quick-start">Quick start</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#swift-integration">Swift integration</a>
 </p>
 
 - **Native Swift core.** On supported pages, Core Graphics reads horizontal text, font metrics and image placements in one pass. This includes mixed fonts, mapped Greek symbols and small page-number overlays. If the encoding or layout is ambiguous, PDFKit reads the whole page. Vision runs locally on scans and can read titles from repeated bitmap charts.
 - **Paper structure.** Recover titles, authors, affiliations, abstracts, funding, sections, figures, tables, equations, pseudocode, and linked footnotes where the source supports them.
-- **New in v0.2.** Link authors to their printed addresses across columns and pages. Inspect article DOI and venue evidence, grant IDs, references and citation targets in JSON. [See the paper regression tests](#paper-regression).
+- **Paper metadata.** Link authors to their printed addresses across columns and pages. Inspect article DOI and venue evidence, grant IDs, references and citation targets in JSON. [See the paper regression tests](#paper-regression).
 - **Source fidelity.** Export editable table cells and preserve detected spans, bold, and underlines. Show figure previews as SVG where supported, or request exact PDF crops.
-- **Optional LaTeX.** Recognize inline and displayed math locally, with original display numbers and source positions.
+- **New in v0.3.9.** [Follow references in both directions](docs/scholarly-regression.md#read-references-in-a-client), including grouped citations and individual numbers in a multi-equation display. Export Markdown return links with `--backlinks`.
+- **Optional LaTeX.** Recognize inline, display and table-cell math locally. Recover [nested fractions, matrices and scripts](docs/scholarly-regression.md#complex-formulas-in-v03-dev) and [multi-line derivations](docs/scholarly-regression.md#expanded-formula-checks-in-v03-dev). Uncertain display formulas retain their source regions.
 
 ## Layout examples
 
@@ -43,10 +44,10 @@ The CLI draws these overlays on the PDF. Numbers show reading order, colors iden
 
 ## Quick start
 
-Requires macOS 13 or later and Swift 5.9 or later.
+Requires macOS 13 or later and Swift 5.9 or later. Use the CLI and the optional Python worker from the same release.
 
 ```sh
-git clone --branch v0.2 https://github.com/theorionaltas/ioom-pdf.git
+git clone --branch v0.3.9 https://github.com/Paper-Ioom/ioom-pdf.git
 cd ioom-pdf
 swift build -c release
 .build/release/ioom-pdf paper.pdf
@@ -66,6 +67,8 @@ python3 tools/install_formula_ocr.py
 .build/release/ioom-pdf paper.pdf --latex -o paper-latex.json
 ```
 
+For image-only English pages, `--latex` can use a local Tesseract installation if Vision fails. The CLI looks for `/opt/homebrew/bin/tesseract` and `/usr/local/bin/tesseract`. Swift callers can set `ParseOptions.tesseractFallback` to a trusted executable URL. Use `--no-ocr` to skip both page recognizers. The scanner uses aligned equation numbers, isolated margin labels and ink geometry to locate displays. Uncertain results retain the source region in JSON and the image in Markdown. See the [scan and layout regression checks](docs/scholarly-regression.md#scanned-and-outlined-equations).
+
 Markdown assets are saved next to the file in a directory such as `paper-assets/`. The default figure path keeps supported vectors in SVG and source image resolution where it can reuse embedded images. Complex drawing operations can fall back to a PNG preview. LaTeX setup requires Python 3.11 or later and downloads model weights. Recognition runs locally after setup.
 
 | Option | Effect |
@@ -76,6 +79,7 @@ Markdown assets are saved next to the file in a directory such as `paper-assets/
 | `--no-ocr` / `--ocr-language TAG` | Disable both page and chart OCR or add a recognition language such as `en-US` or `zh-Hans`. |
 | `--text-only` | Skip visual block detection. |
 | `--figure-format auto\|pdf\|png` | Select Markdown figure assets. |
+| `--backlinks` | Include a return link to each mention in Markdown, including grouped citations. |
 | `--overwrite` | Replace an existing output file. |
 
 See `ioom-pdf --help` for all options.
@@ -93,6 +97,12 @@ The CLI and macOS apps use the same Swift library. `PaperDocument` exposes per-p
 The engine samples page margins for recurring headers and footers, then reuses those lines during layout analysis. Within each vertical band it identifies columns, joins wrapped headings and orders the text. Table detection starts with captions, then checks grid lines and aligned cells for tables without captions. Assembly rejoins split paragraphs and resolves footnote and object references when their targets can be identified.
 
 ## Benchmarks
+
+### Formula regression in v0.3.9
+
+On 52 image-only typeset PDFs, 346 of 348 numbered formula instances matched the reference MathML structure. Two low-resolution examples kept their source previews. On six full pages from three papers, 11 selected numbered formulas and one unnumbered inequality matched at both 216 and 288 dpi. These are development fixtures with repeated expressions. [Methods, limitations and timing](docs/scan-page-validation.md)
+
+The paper, layout and parser comparisons below record the earlier v0.2 benchmarks.
 
 ### Paper regression
 
@@ -157,7 +167,7 @@ These spot checks cover ten reading anchors, twelve numeric cells and 1,987 norm
 
 ## Swift integration
 
-Add the repository as a Swift package in Xcode and link your app to the `IoomPDF` product. To pin the release in Package.swift, use `.package(url: "https://github.com/theorionaltas/ioom-pdf.git", revision: "v0.2")`.
+Add the repository as a Swift package in Xcode and link your app to the `IoomPDF` product. To pin the release in Package.swift, use `.package(url: "https://github.com/Paper-Ioom/ioom-pdf.git", revision: "v0.3.9")`.
 
 ```swift
 import Foundation
@@ -170,17 +180,32 @@ let json = try JSONEncoder().encode(article)
 
 Call `parsePage(at:)` for a single page. Use a block's `region.pageIndex` and `region.bounds` with `pdfRegion(page:bounds:)` for a PDF crop or `drawRegion(page:bounds:in:to:)` for a Core Graphics context. Call methods on each `PaperDocument` instance serially. `ParseOptions.maxConcurrentPages` controls concurrency inside a whole-article parse.
 
+To open a saved article in a reader, decode the CLI export directly. This does not open the source PDF or run extraction again.
+
+```swift
+let data = try Data(contentsOf: URL(fileURLWithPath: "/path/to/paper.json"))
+let article = try JSONDecoder().decode(PaperArticle.self, from: data)
+let title = article.frontMatter?.title?.text ?? article.pdfMetadata?.title
+```
+
+The decoder reads article schema version 1. It checks the version, page count, page order and page sizes. Unknown object keys are ignored on decode. Keep the original bytes if you need to retain future fields. Consumers should check references and UTF-16 ranges against the source string before using them. Treat `sourceFileName` as a display name. The JSON contains source rectangles, so displaying a crop requires a separately supplied PDF.
+
 ## JSON structure
 
 | Field | Contents |
 | --- | --- |
 | `pdfMetadata`, `frontMatter` | Embedded PDF metadata and detected article metadata such as author names, affiliations, DOI, abstract, and keywords. |
 | `information` | Publication facts, bibliography entries and citations, disclosures, research resources, and grants with source evidence. |
+| `referenceGraph` | Optional [bidirectional references](docs/scholarly-regression.md) between prose and equations, figures, tables, algorithms and bibliography entries. |
 | `sections` | Ordered headings and blocks with source regions. Visual blocks can include captions, table cells, or structured algorithm lines. |
 | `funding`, `publicationSidebar` | Funding statements, award identifiers, and publication sidebar text. |
 | `footnotes`, `footnoteLinks`, `margins` | Footnote definitions and backlinks, headers, footers, and page numbers. |
 | `pages`, `ocrErrors` | Page dimensions, OCR status, reading bands, gutter positions, and per-page OCR errors. |
-| `formulas` | Optional LaTeX with display equation numbers, source positions, and inline UTF-16 ranges. |
+| `formulas` | Optional LaTeX with display equation numbers, source positions and UTF-16 ranges for inline and [table cell formulas](docs/kfed-regression.md#schema-1-table-math). |
+
+For a display equation, use `sections[].blocks[].block.equationBodyBounds` to select the expression when a detached number can be separated. Fall back to `region.bounds` when this optional field is absent. Use the complete region for source previews and backlinks. Both rectangles use the upright page coordinate system. See the [v0.3 formula evaluation and performance notes](docs/equation-optimization.md).
+
+The [scan recognition comparison](docs/formula-ocr-comparison.md) covers the local checks for Latin v versus Greek ν, repeated equation numbers, and multi-font tests. The [full-page scan checks](docs/scan-page-validation.md) include isolated equation numbers, adjacent derivations, math alphabets, and an unnumbered inequality at two resolutions. A display with an empty `formulas` array retains its PDF source for review.
 
 `frontMatter.byline.regions` records the printed byline across pages in reading order. For a collaboration, `frontMatter.authors` can include a team name followed by individuals in order of first appearance. Where the paper groups contributors by role, each person's optional `contributionGroups` lists the printed headings. Consult these groups to distinguish paper authors from project contributors. Markdown displays one combined list.
 

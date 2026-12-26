@@ -1,0 +1,58 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage{amsmath}
+\ifdefined\TX\usepackage{txfonts}\fi
+\pagestyle{empty}
+\begin{document}
+\section{Sequential updates}
+Let positive weights be normalized in two steps. The first line is
+the left hand side of the first numbered equality.
+\begin{align}
+  R(a,b)&\notag\\
+        &=\frac{a}{a+b}\\
+        &=\frac{1}{1+\frac{b}{a}}\\
+        &=\frac{a^2}{a^2+ab}
+\end{align}
+The following product uses all the observations.
+\begin{equation}
+  L=\prod_{j=1}^{n}\frac{p_j}{1+p_j}
+\end{equation}
+The inner sum includes the diagonal term.
+\begin{equation}
+  H=\sum_{i=1}^{N}\sum_{j=1}^{i}\frac{x_{ij}}{i+j}
+\end{equation}
+Integrate the polynomial over the unit interval.
+\begin{equation}
+  I=\int_0^1 (1-t)^2\,dt
+\end{equation}
+An adjustment is applied when the argument is positive.
+\begin{equation}
+  f(x)=\begin{cases}
+    x^2, & x>0\\
+    0, & x\leq 0
+  \end{cases}
+\end{equation}
+The final line of the left column follows the cases.
+\newpage
+\section{Composition and scaling}
+The evaluation order is fixed by function composition.
+\begin{equation}
+  (f\circ g)(x)=f(g(x))
+\end{equation}
+Remove the index already processed in this iteration.
+\begin{equation}
+  A_i=S\setminus\{i\}
+\end{equation}
+The outer exponent applies to the entire expression.
+\begin{equation}
+  Z=\left[1+\frac{a_i}{b_i}\right]^{-2}
+\end{equation}
+The first subscript contains two indices of its own.
+\begin{equation}
+  U_{a_i^k}=v_{j+1}^2+w_{j-1}^2
+\end{equation}
+The last row has a negative term in the first column.
+\begin{equation}
+  M=\begin{bmatrix}x_1&y_1\\-x_2&y_2\end{bmatrix}
+\end{equation}
+This sentence follows the final matrix in the right column.
+\end{document}

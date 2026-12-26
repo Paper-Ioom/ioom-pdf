@@ -5,8 +5,8 @@ import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
 
-public struct PaperBlock: Encodable {
-    public enum Kind: String, Encodable {
+public struct PaperBlock: Codable {
+    public enum Kind: String, Codable {
         case heading, paragraph, figure, table, equation, algorithm, footnote
         case byline, affiliation, sidebar
         /// The original scan to display when OCR cannot read this page.
@@ -23,16 +23,21 @@ public struct PaperBlock: Encodable {
     public let note: String?
     public let noteBounds: CGRect?
     public let equationNumbers: [PaperEquationNumber]?
+    /// Optional selection rectangle excluding a detached equation number.
+    /// Use bounds for a complete source preview, including the number.
+    public internal(set) var equationBodyBounds: CGRect?
     public let algorithmLines: [PaperAlgorithmLine]?
     public let table: PaperTable?
     public let footnoteMarker: String?
-    let endsInSoftHyphen: Bool
-    let startsArticle: Bool
-    let sourceLines: [TextLine]?
+    // Page assembly only. These values are deliberately absent from an article export.
+    private(set) var endsInSoftHyphen = false
+    private(set) var startsArticle = false
+    private(set) var sourceLines: [TextLine]? = nil
+    var equationPreviewOnly = false
 
     private enum CodingKeys: String, CodingKey {
         case kind, bounds, text, headingLevel, captionBounds, tableRows, note, noteBounds
-        case equationNumbers, algorithmLines, table, footnoteMarker
+        case equationNumbers, equationBodyBounds, algorithmLines, table, footnoteMarker
     }
 
     init(_ kind: Kind, bounds: CGRect, text: String? = nil,
@@ -59,8 +64,8 @@ public struct PaperBlock: Encodable {
     }
 }
 
-public struct PaperMargin: Encodable {
-    public enum Kind: String, Encodable {
+public struct PaperMargin: Codable {
+    public enum Kind: String, Codable {
         case header, footer, pageNumber, boilerplate
     }
 
@@ -91,6 +96,8 @@ public struct ParseOptions: Sendable {
     public var maxConcurrentPages: Int?
     /// Try simple horizontal text in Core Graphics before requesting PDFKit selections.
     public var useDirectText: Bool
+    /// Optional local Tesseract executable for English scans when Vision is unavailable.
+    public var tesseractFallback: URL? = nil
 
     public init(useOCR: Bool = true, detectVisuals: Bool = true, recognitionLanguages: [String] = [],
                 maxConcurrentPages: Int? = nil, useDirectText: Bool = true) {
@@ -283,10 +290,12 @@ public final class PaperDocument {
             if needsScan {
                 scanSlots?.wait()
                 do {
-                    let recognized = try ScanOCR.recognize(geometry, languages: options.recognitionLanguages)
-                    if !recognized.rows.isEmpty {
+                    let recognized = try ScanOCR.recognize(geometry, languages: options.recognitionLanguages,
+                                                           fallback: options.tesseractFallback)
+                    let recognizedLines = recognized.lines
+                    if !recognizedLines.isEmpty {
                         scan = recognized
-                        lines = recognized.rows.map(\.line)
+                        lines = recognizedLines
                         usedOCR = true
                     }
                 } catch {
@@ -359,7 +368,7 @@ public final class PaperDocument {
                 bylineBand = nil
             }
             let visuals = options.detectVisuals ? try layout.findVisuals(
-                geometry: geometry, cellText: usedOCR ? nil : { page.selection(for: geometry.pdfRect($0))?.string },
+                geometry: geometry, scan: scan?.image, cellText: usedOCR ? nil : { page.selection(for: geometry.pdfRect($0))?.string },
                 characters: usedOCR ? nil : readCharacters, tableCharacters: usedOCR ? nil : readRegionCharacters,
                 hasContentsTitle: hasContentsTitle,
                 marks: marks, rasterResources: rasterResources, analysis: analysis

@@ -2,12 +2,20 @@ import CoreGraphics
 import Foundation
 
 /// File metadata stored in the PDF itself.
-public struct PaperPDFMetadata: Encodable {
-    public enum Attribute: Encodable {
+public struct PaperPDFMetadata: Codable {
+    public enum Attribute: Codable {
         case text(String)
         case integer(Int)
         case number(Double)
         case boolean(Bool)
+
+        public init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let text = try? value.decode(String.self) { self = .text(text) }
+            else if let flag = try? value.decode(Bool.self) { self = .boolean(flag) }
+            else if let integer = try? value.decode(Int.self) { self = .integer(integer) }
+            else { self = .number(try value.decode(Double.self)) }
+        }
 
         public func encode(to encoder: Encoder) throws {
             var value = encoder.singleValueContainer()

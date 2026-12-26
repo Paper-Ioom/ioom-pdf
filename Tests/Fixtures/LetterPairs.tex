@@ -1,0 +1,32 @@
+\documentclass[10pt]{article}
+\usepackage{amsmath}
+\ifdefined\TX\usepackage{txfonts}\fi
+\pagestyle{empty}
+\begin{document}
+\section{Symbols}
+Compute the normalized residual for the first iteration.
+\begin{equation}
+  z_i = v_{i+1}^2 + x_{i-1}^2
+\end{equation}
+Compute the normalized residual for the second iteration.
+\begin{equation}
+  z_i = \nu_{i+1}^2 + x_{i-1}^2
+\end{equation}
+These quantities give a dimensionless rate of change.
+\begin{equation}
+  F(t)=\frac{v_{j}}{1+t^2}
+\end{equation}
+These quantities give a dimensionless rate of change.
+\begin{equation}
+  F(t)=\frac{\nu_{j}}{1+t^2}
+\end{equation}
+In practice the weight is computed from the following expression.
+\begin{equation}
+  U_{a_i^k}=v_{j+1}^2+w_{j-1}^2
+\end{equation}
+In practice the weight is computed from the following expression.
+\begin{equation}
+  U_{a_i^k}=\nu_{j+1}^2+w_{j-1}^2
+\end{equation}
+We conclude the computation by comparing both values.
+\end{document}

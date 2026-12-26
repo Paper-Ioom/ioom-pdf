@@ -78,7 +78,7 @@ extension PageLayout {
             return line.bounds.minY < titleLimit && line.bounds.minY < size.height * 0.38
                 && line.bounds.height >= bodyHeight * 1.25 && line.text.count < 165
                 && !notice.contains(index) && !matches(titleFurniture, line.text)
-                && isTitleCandidate(line)
+                && !Self.isNumberedExpression(line.text) && isTitleCandidate(line)
                 && PaperSectionKind.fromHeading(line.text) == nil
                 && Self.captionKind(line.text) == nil
         }

@@ -1,19 +1,19 @@
 import CoreGraphics
 import Foundation
 
-public struct PaperRegion: Equatable, Encodable {
+public struct PaperRegion: Equatable, Codable {
     /// Zero-based PDF page index.
     public let pageIndex: Int
     /// Coordinates in points from the top left of the upright, visible page.
     public let bounds: CGRect
 }
 
-public struct PaperText: Encodable {
+public struct PaperText: Codable {
     public let text: String
     public let regions: [PaperRegion]
 }
 
-public struct PaperAuthor: Encodable {
+public struct PaperAuthor: Codable {
     public let name: String
     public internal(set) var affiliationMarkers: [String]?
     /// Zero-based references to frontMatter.affiliations, including unnumbered groups.
@@ -26,12 +26,12 @@ public struct PaperAuthor: Encodable {
     public internal(set) var orcid: String? = nil
 }
 
-public struct PaperAffiliation: Encodable {
+public struct PaperAffiliation: Codable {
     public let marker: String?
     public let name: PaperText
 }
 
-public struct PaperFrontMatter: Encodable {
+public struct PaperFrontMatter: Codable {
     public let title: PaperText?
     public internal(set) var doi: PaperText?
     public let byline: PaperText?
@@ -45,14 +45,14 @@ public struct PaperFrontMatter: Encodable {
     public let abstractHeading: String?
 }
 
-public enum PaperSectionKind: String, Encodable {
+public enum PaperSectionKind: String, Codable {
     case introduction, background, methods, results, discussion, limitations, conclusion
     case acknowledgements, funding, contributions, competingInterests, ethics, impactStatement
     case availability, dataAvailability, codeAvailability, materialsAvailability
     case consent, registration, aiUse, references, appendix, supplementaryMaterial
 }
 
-public struct PaperSection: Encodable {
+public struct PaperSection: Codable {
     /// Unlabelled text and unrecognized headings can still be displayed in reading order.
     public let kind: PaperSectionKind?
     public let heading: PaperText?
@@ -62,7 +62,7 @@ public struct PaperSection: Encodable {
     public let blocks: [PaperArticleBlock]?
 }
 
-public struct PaperArticleBlock: Encodable {
+public struct PaperArticleBlock: Codable {
     public let block: PaperBlock
     public let region: PaperRegion
     /// The first region locates the block. A following region can supply a word continued across a column or page.
@@ -72,7 +72,7 @@ public struct PaperArticleBlock: Encodable {
     public let references: [PaperReference]?
 }
 
-public struct PaperReference: Encodable {
+public struct PaperReference: Codable {
     public let target: String
     /// A UTF-16 range within the containing block's text.
     public let range: NSRange
@@ -85,12 +85,12 @@ public struct PaperReference: Encodable {
     }
 }
 
-public struct PaperFootnoteReference: Encodable {
+public struct PaperFootnoteReference: Codable {
     public let marker: String
     public let identifier: String
 }
 
-public struct PaperFootnoteLink: Encodable {
+public struct PaperFootnoteLink: Codable {
     /// The index into the article's footnotes array.
     public let index: Int
     public let identifier: String
@@ -98,18 +98,18 @@ public struct PaperFootnoteLink: Encodable {
     public let backlinks: [String]
 }
 
-public struct PaperFunding: Encodable {
+public struct PaperFunding: Codable {
     public let statement: PaperText
     public let awards: [PaperAward]?
 }
 
-public struct PaperAward: Encodable {
+public struct PaperAward: Codable {
     public let source: String?
     public let identifiers: [String]?
     public let program: String?
 }
 
-public struct PaperPageInfo: Encodable {
+public struct PaperPageInfo: Codable {
     public let index: Int
     public let size: CGSize
     public let usedOCR: Bool
@@ -125,8 +125,9 @@ public struct PaperPageInfo: Encodable {
     }
 }
 
-public struct PaperArticle: Encodable {
-    public let schemaVersion = 1
+public struct PaperArticle: Codable {
+    public static let currentSchemaVersion = 1
+    public let schemaVersion = currentSchemaVersion
     public let sourceFileName: String
     public let pdfMetadata: PaperPDFMetadata?
     public let frontMatter: PaperFrontMatter?
@@ -143,7 +144,53 @@ public struct PaperArticle: Encodable {
     public let emptyPageCount: Int
     /// OCR errors keyed by zero-based page index.
     public let ocrErrors: [Int: String]
+    public fileprivate(set) var referenceGraph: PaperReferenceGraph? = nil
     public fileprivate(set) var formulas: PaperFormulas? = nil
+}
+
+extension PaperArticle {
+    /// Decode the CLI's article JSON without opening the PDF or running extraction.
+    /// Check the version before reading any version-specific fields. A synthesized
+    /// decoder would silently skip the constant schemaVersion property.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try values.decode(Int.self, forKey: .schemaVersion)
+        guard version == Self.currentSchemaVersion else {
+            throw DecodingError.dataCorruptedError(forKey: .schemaVersion, in: values,
+                debugDescription: "Unsupported Ioom PDF article schema version \(version).")
+        }
+        let pages = try values.decode([PaperPageInfo].self, forKey: .pages)
+        let pageCount = try values.decode(Int.self, forKey: .pageCount)
+        guard pageCount > 0, pageCount == pages.count else {
+            throw DecodingError.dataCorruptedError(forKey: .pageCount, in: values,
+                debugDescription: "The article must contain one page record per page.")
+        }
+        for (index, page) in pages.enumerated() {
+            guard page.index == index, page.size.width.isFinite, page.size.height.isFinite,
+                  page.size.width > 0, page.size.height > 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .pages, in: values,
+                    debugDescription: "Invalid index or size for page \(index).")
+            }
+        }
+        self.init(
+            sourceFileName: try values.decode(String.self, forKey: .sourceFileName),
+            pdfMetadata: try values.decodeIfPresent(PaperPDFMetadata.self, forKey: .pdfMetadata),
+            frontMatter: try values.decodeIfPresent(PaperFrontMatter.self, forKey: .frontMatter),
+            sections: try values.decodeIfPresent([PaperSection].self, forKey: .sections),
+            funding: try values.decodeIfPresent([PaperFunding].self, forKey: .funding),
+            publicationSidebar: try values.decodeIfPresent([PaperText].self, forKey: .publicationSidebar),
+            footnotes: try values.decodeIfPresent([PaperText].self, forKey: .footnotes),
+            footnoteLinks: try values.decodeIfPresent([PaperFootnoteLink].self, forKey: .footnoteLinks),
+            margins: try values.decodeIfPresent([PaperMargin].self, forKey: .margins),
+            information: try values.decodeIfPresent(PaperInformation.self, forKey: .information),
+            pages: pages, pageCount: pageCount,
+            ocrPageCount: try values.decode(Int.self, forKey: .ocrPageCount),
+            emptyPageCount: try values.decode(Int.self, forKey: .emptyPageCount),
+            ocrErrors: try values.decode([Int: String].self, forKey: .ocrErrors),
+            referenceGraph: try values.decodeIfPresent(PaperReferenceGraph.self, forKey: .referenceGraph),
+            formulas: try values.decodeIfPresent(PaperFormulas.self, forKey: .formulas)
+        )
+    }
 }
 
 extension PaperDocument {
@@ -252,12 +299,6 @@ extension PaperSectionKind {
 
 private func assembleArticle(_ pages: [PaperPage], front: PaperFrontMatter?, sourceFileName: String,
                              pdfMetadata: PaperPDFMetadata?) -> PaperArticle {
-    var labelCounts: [String: Int] = [:]
-    for page in pages {
-        for block in page.blocks {
-            if let id = visualID(block) { labelCounts[id, default: 0] += 1 }
-        }
-    }
     var sections: [PaperSection] = []
     var funding: [PaperFunding] = []
     var sidebar: [PaperText] = []
@@ -287,16 +328,8 @@ private func assembleArticle(_ pages: [PaperPage], front: PaperFrontMatter?, sou
             continue
         }
         if block.kind == .footnote { continue }
-        let id = visualID(block).flatMap { labelCounts[$0] == 1 ? $0 : nil }
+        let id = visualID(block)
         var references: [PaperReference] = []
-        if block.kind == .paragraph, let text, sectionKind != .references {
-            let value = text.text
-            for match in objectLabel.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
-                if let key = visualID(match, in: value), labelCounts[key] == 1 {
-                    references.append(PaperReference(target: key, range: match.range))
-                }
-            }
-        }
         if let text, (block.kind == .paragraph && sectionKind != .references) || block.kind == .byline {
             references += notes.references(in: text, byline: block.kind == .byline)
         }
@@ -324,6 +357,7 @@ private func assembleArticle(_ pages: [PaperPage], front: PaperFrontMatter?, sou
         let regions = fact.evidence.flatMap(\.regions)
         return PaperText(text: fact.value, regions: regions)
     }
+    let graph = PaperReferenceGraph.resolve(&sections, information: information)
     return PaperArticle(sourceFileName: sourceFileName, pdfMetadata: pdfMetadata,
                         frontMatter: front, sections: sections.isEmpty ? nil : sections,
                         funding: funding.isEmpty ? nil : funding, publicationSidebar: sidebar.isEmpty ? nil : sidebar,
@@ -332,7 +366,7 @@ private func assembleArticle(_ pages: [PaperPage], front: PaperFrontMatter?, sou
                         information: information, pages: pages.map(PaperPageInfo.init), pageCount: pages.count,
                         ocrPageCount: pages.filter(\.usedOCR).count,
                         emptyPageCount: pages.filter { $0.blocks.isEmpty && ($0.index != 0 || front == nil) }.count,
-                        ocrErrors: Dictionary(uniqueKeysWithValues: errors))
+                        ocrErrors: Dictionary(uniqueKeysWithValues: errors), referenceGraph: graph)
 }
 
 private func isReferenceContinuation(_ text: String, box: CGRect, height: CGFloat) -> Bool {

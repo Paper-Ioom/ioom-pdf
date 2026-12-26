@@ -1085,6 +1085,45 @@ final class IoomPDFTests: XCTestCase {
         }
     }
 
+    func testMathSubsetEncodingsStayLocalToTheirFont() throws {
+        let fonts = [
+            "ABCDEF+CMEX10 /Encoding << /Differences [2 /summationdisplay 7 /braceex] >>",
+            "IJKLMN+CMEX10 /Encoding << /Differences [2 /summationdisplay 7 /producttext] >>",
+            "UVWXYZ+CMSY10 /Encoding << /Differences [2 /element 14 /prime] >>",
+            "Helvetica /Encoding << /Differences [2 /arrowleft] >>"
+        ]
+        try withPDF(contents: ["BT /F1 10 Tf 40 610 Td (X) Tj ET"], fonts: fonts) { input, _ in
+            let document = try XCTUnwrap(CGPDFDocument(input as CFURL))
+            let page = try XCTUnwrap(document.page(at: 1))
+            let names = FormulaOCRRequest.mathGlyphNames(page)
+            XCTAssertEqual(names["CMEX10"]?[2], "summationdisplay")
+            XCTAssertEqual(names["CMEX10"]?[7], "")
+            XCTAssertEqual(names["CMSY10"]?[2], "element")
+            XCTAssertEqual(names["CMSY10"]?[14], "prime")
+            XCTAssertNil(names["Helvetica"])
+        }
+    }
+
+    func testCaptionBelowPseudocodeProtectsAssignmentsFromDisplayDetection() throws {
+        let source = """
+        BT /F1 10 Tf 100 682 Td (Input: an initial vector and iteration count) Tj ET
+        BT /F1 10 Tf 100 670 Td (for i = 1 to n do) Tj ET
+        BT /F1 10 Tf 114 658 Td (y := x + 1) Tj ET
+        BT /F1 10 Tf 114 646 Td (x := y + 2) Tj ET
+        BT /F1 10 Tf 100 634 Td (output: x) Tj ET
+        BT /F1 10 Tf 125 620 Td (Algorithm 3: Update the vector.) Tj ET
+        BT /F1 10 Tf 100 595 Td (The remaining explanation belongs to the main text.) Tj ET
+        """
+        try withPDF(contents: [source]) { input, _ in
+            let page = try PaperDocument(url: input).parsePage(at: 0)
+            let code = try XCTUnwrap(page.blocks.first { $0.kind == .algorithm })
+            XCTAssertEqual(code.text, "Algorithm 3: Update the vector.")
+            XCTAssertEqual(code.algorithmLines?.count, 5)
+            XCTAssertTrue(page.blocks.contains { $0.kind == .paragraph && $0.text?.contains("remaining") == true })
+            XCTAssertFalse(page.blocks.contains { $0.kind == .equation })
+        }
+    }
+
     func testRuledAlgorithmSeparatesItsWrappedCaptionFromInstructions() throws {
         let source = """
         0 G 1 w 100 718 m 486 718 l S 100 686 m 486 686 l S 100 626 m 486 626 l S

@@ -24,6 +24,23 @@ func pdfArray(_ dictionary: CGPDFDictionaryRef, _ key: String) -> CGPDFArrayRef?
     return value
 }
 
+func pdfGlyphNames(_ encoding: CGPDFDictionaryRef) -> [Int: String] {
+    guard let array = pdfArray(encoding, "Differences"), CGPDFArrayGetCount(array) <= 512 else { return [:] }
+    var result: [Int: String] = [:]
+    var code: CGPDFInteger = 0
+    for index in 0..<CGPDFArrayGetCount(array) {
+        var new: CGPDFInteger = 0
+        var name: UnsafePointer<CChar>?
+        if CGPDFArrayGetInteger(array, index, &new) {
+            code = new
+        } else if (0...255).contains(code), CGPDFArrayGetName(array, index, &name), let name {
+            result[code] = String(cString: name)
+            code += 1
+        }
+    }
+    return result
+}
+
 func pdfNumbers(_ array: CGPDFArrayRef, limit: Int = 64) -> [CGFloat]? {
     let count = CGPDFArrayGetCount(array)
     guard count <= limit else { return nil }

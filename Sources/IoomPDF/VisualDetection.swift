@@ -9,7 +9,7 @@ private let chineseCaption = try! NSRegularExpression(pattern: #"^(图|表|算�
                                                      options: .caseInsensitive)
 private let unnumberedTableCaption = try! NSRegularExpression(pattern: #"^Table\s*[:：]"#, options: .caseInsensitive)
 private let algorithmPattern = try! NSRegularExpression(
-    pattern: #"^Algorithm\s+\d+(?:\.\d+)*\s+(?=\p{Lu})"#
+    pattern: #"^Algorithm\s+\d+(?:\.\d+)*\s+(?=\p{Lu}|\p{Ll}[-‐]\p{Lu})"#
 )
 private let noteLabel = try! NSRegularExpression(pattern: #"^(?:Notes?|Source|注|来源)\s*[:：.]\s*\S"#,
                                                 options: .caseInsensitive)
@@ -33,7 +33,7 @@ private struct VisualCandidate {
 }
 
 extension PageLayout {
-    func findVisuals(geometry: PageGeometry, cellText: ((CGRect) -> String?)?,
+    func findVisuals(geometry: PageGeometry, scan: CGImage? = nil, cellText: ((CGRect) -> String?)?,
                      characters: ((CGRect) -> [SpatialCharacter])?,
                      tableCharacters: ((CGRect) -> [SpatialCharacter])?, hasContentsTitle: Bool,
                      marks: () -> PDFTableMarks,
@@ -87,13 +87,23 @@ extension PageLayout {
                 ink = try InkMap(geometry: inkGeometry, regional: regional, imageBounds: images)
             }
             let captionLines = Set(captions.flatMap(\.indices))
-            let candidates = captions.map { caption -> (caption: Caption, regions: [VisualCandidate]) in
-                let regions = visualCandidates(for: caption, ink: ink, images: images,
-                                               captions: captions, captionLines: captionLines)
-                if regions.isEmpty, caption.kind == .algorithm,
-                   let boxed = boxedAlgorithm(for: caption, ink: ink, captions: captions, cellText: cellText) {
+            // A chart can be close enough to a ruled table to share an ink band.
+            // Locate tables first so the chart search stops at the table edge.
+            var tables: [Int: [VisualCandidate]] = [:]
+            for (index, caption) in captions.enumerated() where caption.kind == .table {
+                tables[index] = visualCandidates(for: caption, ink: ink, images: images,
+                                                 captions: captions, captionLines: captionLines)
+            }
+            let tableFrames = tables.values.compactMap { $0.count == 1 ? $0.first?.bounds : nil }
+            let candidates = captions.enumerated().map { index, caption -> (caption: Caption, regions: [VisualCandidate]) in
+                if caption.kind == .algorithm,
+                   let boxed = boxedAlgorithm(for: caption, ink: ink, captions: captions, cellText: cellText)
+                        ?? algorithmAboveCaption(caption, captions: captions) {
                     return (boxed.caption, [VisualCandidate(bounds: boxed.bounds, score: 0)])
                 }
+                let regions = tables[index] ??
+                    visualCandidates(for: caption, ink: ink, images: images, captions: captions,
+                                     captionLines: captionLines, tableFrames: tableFrames)
                 if regions.isEmpty, caption.kind == .table,
                    let panels = panelTable(for: caption, ink: ink, captions: captions) {
                     return (caption, [VisualCandidate(bounds: panels, score: 0, useCropOnly: true)])
@@ -175,7 +185,7 @@ extension PageLayout {
             if !hasContentsTitle {
                 // Numbered equations can also align in columns. Reserve their regions
                 // before searching for borderless tables among the remaining text.
-                let display = equations(outside: visuals)
+                let display = equations(outside: visuals, scan: scan, marks: marks)
                 occupied += display.map(\.bounds)
                 for window in alignedTableWindows(excluding: occupied) {
                     let glyphs = tableCharacters(window).filter { glyph in
@@ -186,7 +196,7 @@ extension PageLayout {
                 equationBlocks = display
             }
         }
-        return visuals + (equationBlocks ?? equations(outside: visuals))
+        return visuals + (equationBlocks ?? equations(outside: visuals, scan: scan, marks: marks))
     }
 
     /// A loose ink band can bridge the whitespace to a title. Only trim its
@@ -368,8 +378,13 @@ extension PageLayout {
                 && anchor.bounds.minX - lane.minX > lane.width * 0.07
                 && next.bounds.height <= anchor.bounds.height * 1.06
             let captionEnds = previous.text.last.map { ".!?".contains($0) } == true
+            // Superscripts and radicals can project above a caption's baseline.
+            let raisedMath = kind == .table && xAligned && next.bounds.height <= bodyHeight * 1.95
+                && next.bounds.maxY - previous.bounds.maxY >= bodyHeight * 0.75
+                && next.bounds.maxY - previous.bounds.maxY <= bodyHeight * 1.6
+                && next.bounds.width >= lane.width * 0.75
             if (!xAligned && !centeredTable) || (captionEnds && previous.bounds.width < lane.width * 0.74)
-                || gap < -bodyHeight * 0.3 || next.bounds.height > bodyHeight * 1.45 {
+                || (!raisedMath && (gap < -bodyHeight * 0.3 || next.bounds.height > bodyHeight * 1.45)) {
                 break
             }
             if kind == .algorithm { break }
@@ -382,7 +397,7 @@ extension PageLayout {
     }
 
     private func visualCandidates(for tag: Caption, ink: InkMap, images: [CGRect], captions: [Caption],
-                                  captionLines: Set<Int>) -> [VisualCandidate] {
+                                  captionLines: Set<Int>, tableFrames: [CGRect] = []) -> [VisualCandidate] {
         let caption = tag.bounds
         let kind = tag.kind
         let spanningRule: CGRect?
@@ -391,6 +406,7 @@ extension PageLayout {
             let window = CGRect(x: 0, y: max(0, caption.minY - distance), width: size.width,
                                 height: caption.height + 2 * distance)
             spanningRule = ink.horizontalSegments(in: window).filter { rule in
+                guard rule.midY >= topLimit, rule.midY <= bottomLimit else { return false }
                 let overlap = min(caption.maxX, rule.maxX) - max(caption.minX, rule.minX)
                 if let split, tag.column != nil {
                     return overlap > caption.width * 0.4 && rule.minX < split - 18 && rule.maxX > split + 18
@@ -440,6 +456,11 @@ extension PageLayout {
         }
         for other in captions where column == nil || other.column == nil || other.column == column {
             limit(to: other.bounds)
+        }
+        if kind == .figure {
+            for frame in tableFrames where frame.minX < caption.maxX && frame.maxX > caption.minX {
+                limit(to: frame)
+            }
         }
         let prose = relevant.filter { index in
             let line = lines[index]
@@ -532,6 +553,52 @@ extension PageLayout {
         }.contains { prior in
             tail.bounds.midY - prior.bounds.midY >= bodyHeight * 0.6 && looksLikeProse(prior, lane: lane)
         }
+    }
+
+    /// An unruled algorithm can have its caption below the final instruction.
+    /// Claim it before display detection groups assignments into equations.
+    private func algorithmAboveCaption(_ tag: Caption, captions: [Caption]) -> (caption: Caption, bounds: CGRect)? {
+        guard tag.text.prefix(20).contains(":") else { return nil }
+        let lane = tag.column.map { columns[$0] } ?? fullWidth
+        let start = captions.filter { $0.column == tag.column && $0.bounds.maxY < tag.bounds.minY }
+            .map(\.bounds.maxY).max() ?? topLimit
+        let preceding = sourceLines.filter {
+            $0.bounds.midY > start && $0.bounds.midY < tag.bounds.minY
+                && $0.bounds.midX > lane.minX - 4 && $0.bounds.midX < lane.maxX + 4
+        }.sorted { $0.bounds.minY < $1.bounds.minY }
+        let input = preceding.lastIndex { line in
+            guard let colon = line.text.firstIndex(of: ":") else { return false }
+            return ["input", "data"].contains(line.text[..<colon].trimmingCharacters(in: .whitespaces).lowercased())
+        }
+        // A subscript may sort just above the opening "Let" on its own line.
+        guard let startLine = input ?? preceding.firstIndex(where: { $0.text.hasPrefix("Let ") }) else { return nil }
+        let first = preceding[startLine]
+        let code = preceding.drop { $0.bounds.minY < first.bounds.minY - bodyHeight * 0.4 }
+        let loops = code.filter { $0.text.hasPrefix("for ") && $0.text.hasSuffix(" do") }
+        guard code.count >= 4, !loops.isEmpty,
+              input != nil || (code.startIndex == 0 && loops.count >= 2 && code.contains { $0.text.contains("/*") }),
+              code.contains(where: { $0.text.contains("←") || $0.text.contains(":=") }) else { return nil }
+        var bounds = first.bounds
+        for line in code.dropFirst() {
+            guard line.bounds.minY - bounds.maxY < bodyHeight * 1.45 else { return nil }
+            bounds = bounds.union(line.bounds)
+        }
+        guard tag.bounds.minY - bounds.maxY < bodyHeight,
+              bounds.midX >= lane.minX, bounds.midX <= lane.maxX else { return nil }
+
+        var header = tag
+        if !tag.text.hasSuffix("."), let next = lines.indices.first(where: {
+            let box = lines[$0].bounds
+            return box.minY >= tag.bounds.maxY - 1 && box.minY <= tag.bounds.maxY + bodyHeight * 0.5
+                && abs(box.minX - tag.bounds.minX) < 3 && Self.captionKind(lines[$0].text) == nil
+        }) {
+            let indices = tag.indices + [next]
+            header = Caption(kind: .algorithm, indices: indices, bounds: tag.bounds.union(lines[next].bounds),
+                             text: joinProse(indices.map { lines[$0] }), column: tag.column)
+        }
+        bounds = bounds.insetBy(dx: -3, dy: -2)
+        bounds.size.height = min(bounds.maxY, tag.bounds.minY) - bounds.minY
+        return (header, bounds.intersection(CGRect(origin: .zero, size: size)))
     }
 
     private func boxedAlgorithm(for tag: Caption, ink: InkMap, captions: [Caption],

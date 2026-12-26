@@ -1,13 +1,13 @@
 import Foundation
 
-public struct PaperBibliographicOccurrence: Encodable {
+public struct PaperBibliographicOccurrence: Codable {
     public let label: String?
     public let sectionIndex: Int
     public let blockIndex: Int
     public let text: PaperText
 }
 
-public struct PaperBibliographicEntry: Encodable {
+public struct PaperBibliographicEntry: Codable {
     public let id: String
     public let articleIndex: Int
     public let doi: String?
@@ -18,7 +18,7 @@ public struct PaperBibliographicEntry: Encodable {
     public internal(set) var occurrences: [PaperBibliographicOccurrence]
 }
 
-public struct PaperCitation: Encodable {
+public struct PaperCitation: Codable {
     public let sectionIndex: Int
     public let blockIndex: Int
     /// UTF-16 range in the original article block.
@@ -54,9 +54,32 @@ enum Bibliography {
     private static let numberedCitation = InformationText.pattern(
         #"(?<![\p{Latin}\d_])[\[［]([1-9]\d{0,3}(?:\s*[,，;；–—-]\s*[1-9]\d{0,3})*)[\]］]"#
     )
-    private static let personCitation = InformationText.pattern(
-        #"(?<!\p{L})(?:\(|（)([\p{Lu}\p{Han}][\p{L}\p{M}’'-]+)(?:\s+et\s+al\.?)?[,，]\s*((?:18|19|20)\d{2}[a-z]?)(?:\)|）)"#
+    // Keep the original UTF-16 offsets, including for individual works in a
+    // semicolon-separated group. Accept both "Lee et al. (2020)" and "(Lee, 2020)".
+    private static let person = #"([\p{Lu}\p{Han}][\p{L}\p{M}’'-]+)(?:\s+et\s+al\.?|\s+(?:and|&)\s+([\p{Lu}\p{Han}][\p{L}\p{M}’'-]+))?"#
+    private static let parenthetical = try! NSRegularExpression(
+        pattern: #"(?<=[(（;；])\s*"# + person + #"[,，]\s*((?:18|19|20)\d{2}[a-z]?)(?=\s*[;；)）])"#
     )
+    private static let narrative = try! NSRegularExpression(
+        pattern: #"(?<![\p{L}\p{M}’'-])"# + person + #"\s*[(（]((?:18|19|20)\d{2}[a-z]?)[)）]"#
+    )
+    private static let yearWithSuffix = InformationText.pattern(#"\b(?:18|19|20)\d{2}[a-z]?\b"#)
+    private static let firstAuthor = try! NSRegularExpression(
+        pattern: #"^([\p{Lu}\p{Han}][\p{L}\p{M}’'-]+),\s+\p{Lu}"#
+    )
+
+    private static func familyName(_ entry: PaperBibliographicEntry) -> String? {
+        guard let author = entry.authorText else {
+            guard let raw = entry.occurrences.first?.text.text else { return nil }
+            return InformationText.captures(firstAuthor, in: raw, group: 1).first
+        }
+        // "Smith, J." and "Jane A. Smith, John Lee" use opposite name orders.
+        let first = author.components(separatedBy: ",").first ?? author
+        let individual = first.components(separatedBy: " and ")[0].components(separatedBy: " & ")[0]
+        guard let last = individual.split(whereSeparator: \.isWhitespace).last else { return nil }
+        if last.count > 1, last.first?.isUppercase == true, !last.hasSuffix(".") { return String(last) }
+        return InformationText.captures(surname, in: author).first
+    }
     private static let digits = InformationText.pattern(#"\d+"#)
     private static let dash = InformationText.pattern(#"(\d+)\s*[–—-]\s*(\d+)"#)
     private static let separator = InformationText.pattern(#"\s*[,，;；]\s*"#)
@@ -290,7 +313,7 @@ enum Bibliography {
                                                      withTemplate: "")
         let quoted = InformationText.captures(quotedTitle, in: body, group: 1).first
         guard let match = InformationText.matches(nameYear, in: body).first else {
-            let years = InformationText.captures(InformationText.year, in: body)
+            let years = InformationText.captures(yearWithSuffix, in: body)
             let match = InformationText.matches(initialsAndTitle, in: body).first
             let author = match.flatMap { InformationText.capture($0, 1, in: body) }
             let title = match.flatMap { InformationText.capture($0, 2, in: body) }
@@ -323,12 +346,15 @@ enum Bibliography {
         guard !entries.isEmpty else { return [] }
         var labels: [Int: [String: Set<String>]] = [:]
         var names: [Int: [String: Set<String>]] = [:]
+        var authors: [String: Set<String>] = [:]
         for entry in entries {
             for label in entry.occurrences.compactMap(\.label) {
                 labels[entry.articleIndex, default: [:]][label, default: []].insert(entry.id)
             }
-            if let author = entry.authorText, let year = entry.year,
-               let family = InformationText.captures(surname, in: author).first {
+            if let family = familyName(entry), let year = entry.year {
+                let list = entry.authorText ?? entry.occurrences.first?.text.text.components(separatedBy: ". ").first ?? ""
+                authors[entry.id] = Set(list.split { !$0.isLetter && !"’'-".contains($0) }
+                    .map { InformationText.identity(String($0)) })
                 names[entry.articleIndex, default: [:]][InformationText.identity(family + " " + year), default: []]
                     .insert(entry.id)
             }
@@ -349,12 +375,31 @@ enum Bibliography {
                     }
                 }
                 if let index = names[article] {
-                    for match in InformationText.matches(personCitation, in: text) {
-                        guard let name = InformationText.capture(match, 1, in: text),
-                              let year = InformationText.capture(match, 2, in: text),
-                              let targets = index[InformationText.identity(name + " " + year)], targets.count == 1,
-                              let target = targets.first else { continue }
-                        matches.append((match.range, [target]))
+                    for expression in [parenthetical, narrative] {
+                        for match in InformationText.matches(expression, in: text) {
+                            guard let name = InformationText.capture(match, 1, in: text),
+                                  let year = InformationText.capture(match, 3, in: text),
+                                  let targets = index[InformationText.identity(name + " " + year)] else { continue }
+                            var candidates = targets
+                            if let other = InformationText.capture(match, 2, in: text) {
+                                candidates = candidates.filter { authors[$0]?.contains(InformationText.identity(other)) == true }
+                            }
+                            guard candidates.count == 1, let target = candidates.first else { continue }
+                            var span = match.range
+                            if expression === parenthetical {
+                                let body = text as NSString
+                                let end = NSMaxRange(span)
+                                if span.location > 0, end < body.length,
+                                   [40, 0xFF08].contains(Int(body.character(at: span.location - 1))),
+                                   [41, 0xFF09].contains(Int(body.character(at: end))) {
+                                    span = NSRange(location: span.location - 1, length: span.length + 2)
+                                } else {
+                                    span = NSRange(location: match.range(at: 1).location,
+                                                   length: end - match.range(at: 1).location)
+                                }
+                            }
+                            matches.append((span, [target]))
+                        }
                     }
                 }
                 for (range, targets) in matches.sorted(by: { $0.0.location < $1.0.location }) {

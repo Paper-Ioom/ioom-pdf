@@ -1,14 +1,14 @@
 import CoreGraphics
 import Foundation
 
-public struct PaperTable: Encodable {
-    public struct TextRun: Encodable {
+public struct PaperTable: Codable {
+    public struct TextRun: Codable {
         public let text: String
         public let isBold: Bool
         public let isUnderlined: Bool
     }
 
-    public struct Cell: Encodable {
+    public struct Cell: Codable {
         public let runs: [TextRun]
         public let columnSpan: Int
         public let bounds: CGRect?
@@ -16,8 +16,8 @@ public struct PaperTable: Encodable {
         public var text: String { runs.map(\.text).joined() }
     }
 
-    public struct Row: Encodable {
-        public enum Role: String, Encodable {
+    public struct Row: Codable {
+        public enum Role: String, Codable {
             case header, group, data
         }
 

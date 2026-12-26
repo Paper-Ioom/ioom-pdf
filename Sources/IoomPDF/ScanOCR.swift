@@ -13,9 +13,11 @@ enum ScanOCR {
     struct Page {
         let image: CGImage
         let rows: [Observation]
+        var fallbackLines: [TextLine]? = nil
+        var lines: [TextLine] { fallbackLines ?? rows.map(\.line) }
     }
 
-    static func recognize(_ geometry: PageGeometry, languages: [String]) throws -> Page {
+    static func recognize(_ geometry: PageGeometry, languages: [String], fallback: URL? = nil) throws -> Page {
         let image = try geometry.render(region: geometry.bounds, dpi: 216, grayscale: true)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
@@ -25,6 +27,11 @@ enum ScanOCR {
         do {
             try VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
         } catch {
+            if let fallback, languages.allSatisfy({ $0 == "en" || $0.hasPrefix("en-") }),
+               let lines = try? ScanTextFallback.recognize(image, size: geometry.size, executable: fallback),
+               !lines.isEmpty {
+                return Page(image: image, rows: [], fallbackLines: lines)
+            }
             throw ScanRecognitionError(underlying: error as NSError, surfaceStatus: surfaceAllocationStatus())
         }
 

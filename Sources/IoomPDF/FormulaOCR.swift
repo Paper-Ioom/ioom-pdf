@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public struct PaperEquationNumber: Equatable, Encodable {
+public struct PaperEquationNumber: Equatable, Codable {
     public let value: String
     /// May include the last glyphs of the equation when PDFKit supplies one text run.
     public let bounds: CGRect
@@ -28,8 +28,8 @@ public struct PaperInlineFormula: Codable {
     public let detached: [Range]?
 }
 
-public struct PaperFormulas: Encodable {
-    public struct DisplayBlock: Encodable {
+public struct PaperFormulas: Codable {
+    public struct DisplayBlock: Codable {
         public let sectionIndex: Int
         public let blockIndex: Int
         public let region: PaperRegion
@@ -37,14 +37,25 @@ public struct PaperFormulas: Encodable {
         public let formulas: [PaperDisplayFormula]
     }
 
-    public struct InlineGroup: Encodable {
+    public struct InlineGroup: Codable {
         public let source: InlineSource
         public let regions: [PaperRegion]
         public let formulas: [PaperInlineFormula]
     }
 
-    public struct InlineSource: Encodable {
-        public enum Kind: String, Encodable {
+    public struct TableCellGroup: Codable {
+        public let sectionIndex: Int
+        public let blockIndex: Int
+        public let rowIndex: Int
+        /// Index within the row's cells, before expanding column spans.
+        public let cellIndex: Int
+        public let region: PaperRegion
+        /// The offsets refer to the original PaperTable.Cell.text.
+        public let formulas: [PaperInlineFormula]
+    }
+
+    public struct InlineSource: Codable {
+        public enum Kind: String, Codable {
             case abstract, paragraph, caption, algorithmLine, footnote
         }
 
@@ -66,16 +77,29 @@ public struct PaperFormulas: Encodable {
 
     public let display: [DisplayBlock]
     public let inline: [InlineGroup]
+    // Separate collection so schema 1 readers never see an unfamiliar InlineSource.Kind.
+    public let tableCells: [TableCellGroup]?
 
     init(request: FormulaOCRRequest, result: FormulaOCRResult) {
         display = request.display.map { item in
             DisplayBlock(sectionIndex: item.sectionIndex, blockIndex: item.blockIndex, region: item.region.source,
                          formulas: result.display[item.id] ?? [])
         }
-        inline = request.inline.compactMap { item in
-            guard let formulas = result.inline[item.id], !formulas.isEmpty else { return nil }
-            return InlineGroup(source: item.source, regions: item.regions.map(\.source), formulas: formulas)
+        var passages: [InlineGroup] = []
+        var cells: [TableCellGroup] = []
+        for item in request.inline {
+            guard let formulas = result.inline[item.id], !formulas.isEmpty else { continue }
+            switch item.owner {
+            case .passage(let source):
+                passages.append(InlineGroup(source: source, regions: item.regions.map(\.source), formulas: formulas))
+            case let .cell(section, block, row, cell):
+                guard let region = item.regions.first?.source else { continue }
+                cells.append(TableCellGroup(sectionIndex: section, blockIndex: block, rowIndex: row,
+                                            cellIndex: cell, region: region, formulas: formulas))
+            }
         }
+        inline = passages
+        tableCells = cells.isEmpty ? nil : cells
     }
 }
 
@@ -95,7 +119,14 @@ public struct FormulaOCR {
     }
 
     func recognize(request: FormulaOCRRequest, whileRunning prepare: () throws -> Void = {}) throws -> FormulaOCRResult {
-        if request.display.isEmpty && request.inline.isEmpty { return FormulaOCRResult(display: [:], inline: [:]) }
+        // Retain these blocks in the article, but never send an outline-only
+        // crop with an unreadable tag to the image decoder as one expression.
+        var work = request
+        work.display.removeAll(where: \.previewOnly)
+        if work.display.isEmpty && work.inline.isEmpty {
+            try prepare()
+            return FormulaOCRResult(display: [:], inline: [:])
+        }
         let files = FileManager.default
         let scratch = files.temporaryDirectory.appendingPathComponent("ioom-math-\(UUID().uuidString)", isDirectory: true)
         try files.createDirectory(at: scratch, withIntermediateDirectories: false,
@@ -103,7 +134,7 @@ public struct FormulaOCR {
         defer { try? files.removeItem(at: scratch) }
         let input = scratch.appendingPathComponent("request.json")
         let output = scratch.appendingPathComponent("result.json")
-        try JSONEncoder().encode(request).write(to: input)
+        try JSONEncoder().encode(work).write(to: input)
         let child = Process()
         child.executableURL = executable
         child.arguments = arguments + [input.path, output.path]
@@ -161,27 +192,59 @@ struct FormulaOCRRequest: Encodable {
         let id: String
         let region: Region
         let numbers: [Number]
+        let scanned: Bool
+        let previewOnly: Bool
         let sectionIndex: Int
         let blockIndex: Int
 
-        private enum CodingKeys: String, CodingKey { case id, region, numbers }
+        private enum CodingKeys: String, CodingKey { case id, region, numbers, scanned }
     }
 
     struct Inline: Encodable {
         let id: String
         let text: String
         let regions: [Region]
-        let source: PaperFormulas.InlineSource
+        enum Owner {
+            case passage(PaperFormulas.InlineSource)
+            case cell(section: Int, block: Int, row: Int, cell: Int)
+        }
+        let owner: Owner
+        let tableCell: Bool?
 
-        private enum CodingKeys: String, CodingKey { case id, text, regions }
+        init(id: String, text: String, regions: [Region], source: PaperFormulas.InlineSource) {
+            self.id = id
+            self.text = text
+            self.regions = regions
+            self.owner = .passage(source)
+            self.tableCell = nil
+        }
+
+        init(section: Int, block: Int, row: Int, cell: Int, text: String, region: PaperRegion) {
+            self.id = FormulaOCRRequest.cellID(blockID: "\(section):\(block)", row: row, cell: cell)
+            self.text = text
+            self.regions = [Region(region)]
+            self.owner = .cell(section: section, block: block, row: row, cell: cell)
+            self.tableCell = true
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, text, regions, tableCell }
+    }
+
+    static func cellID(blockID: String, row: Int, cell: Int) -> String {
+        "\(blockID):cell:\(row):\(cell)"
     }
 
     let pdf: String
+    // Internal worker input only. PDFium can expose a raw control code for
+    // a subset glyph with no Unicode mapping. The same slot may denote a
+    // different operator on another page, even for the same font family.
+    var mathGlyphs: [Int: [String: [Int: String]]] = [:]
     var display: [Display] = []
     var inline: [Inline] = []
 
     init(document: URL, article: PaperArticle) {
         pdf = document.path
+        let scans = Set(article.pages.filter(\.usedOCR).map(\.index))
         if let abstract = article.frontMatter?.abstract {
             inline.append(Inline(id: "abstract", text: abstract.text, regions: abstract.regions.map(Region.init),
                                  source: .init(.abstract)))
@@ -195,6 +258,8 @@ struct FormulaOCRRequest: Encodable {
                         Number(value: $0.value, rect: Region.coordinates($0.bounds))
                     }
                     display.append(Display(id: id, region: Region(item.region), numbers: numbers,
+                                           scanned: scans.contains(item.region.pageIndex),
+                                           previewOnly: block.equationPreviewOnly,
                                            sectionIndex: sectionIndex, blockIndex: blockIndex))
                 } else if let text = block.text, block.kind == .paragraph {
                     inline.append(Inline(id: id, text: text, regions: item.regions.map(Region.init),
@@ -203,6 +268,14 @@ struct FormulaOCRRequest: Encodable {
                     let region = Region(PaperRegion(pageIndex: item.region.pageIndex, bounds: caption))
                     inline.append(Inline(id: id, text: text, regions: [region],
                                          source: .init(.caption, sectionIndex: sectionIndex, blockIndex: blockIndex)))
+                }
+                for (row, record) in (block.table?.rows ?? []).enumerated() {
+                    for (index, cell) in record.cells.enumerated() {
+                        guard let bounds = cell.bounds, !cell.runs.isEmpty else { continue }
+                        let region = PaperRegion(pageIndex: item.region.pageIndex, bounds: bounds)
+                        inline.append(Inline(section: sectionIndex, block: blockIndex, row: row, cell: index,
+                                             text: cell.text, region: region))
+                    }
                 }
                 for (row, step) in (block.algorithmLines ?? []).enumerated() {
                     let region = Region(PaperRegion(pageIndex: item.region.pageIndex, bounds: step.bounds))
@@ -216,6 +289,34 @@ struct FormulaOCRRequest: Encodable {
             inline.append(Inline(id: "note:\(index)", text: note.text, regions: note.regions.map(Region.init),
                                  source: .init(.footnote, footnoteIndex: index)))
         }
+        let pages = Set(display.map { $0.region.page } + inline.flatMap { $0.regions.map(\.page) })
+        if !pages.isEmpty, let source = CGPDFDocument(document as CFURL) {
+            for index in pages where index >= 0 && index < source.numberOfPages {
+                guard let page = source.page(at: index + 1) else { continue }
+                let names = Self.mathGlyphNames(page)
+                if !names.isEmpty { mathGlyphs[index] = names }
+            }
+        }
+    }
+
+    static func mathGlyphNames(_ page: CGPDFPage) -> [String: [Int: String]] {
+        guard let resources = pdfPageResources(page), let fonts = pdfDictionary(resources, "Font") else { return [:] }
+        var result: [String: [Int: String]] = [:]
+        CGPDFDictionaryApplyBlock(fonts, { _, object, _ in
+            var value: CGPDFDictionaryRef?
+            guard CGPDFObjectGetValue(object, .dictionary, &value), let font = value,
+                  let face = pdfName(font, "BaseFont").split(separator: "+").last.map(String.init),
+                  face.hasPrefix("CMEX") || face.hasPrefix("CMSY") || face.hasPrefix("CMMI"),
+                  let encoding = pdfDictionary(font, "Encoding") else { return true }
+            for (code, name) in pdfGlyphNames(encoding) where code < 32 {
+                // PDFium strips the subset prefix. Never choose between
+                // conflicting definitions by dictionary traversal order.
+                let previous = result[face]?[code]
+                result[face, default: [:]][code] = previous == nil || previous == name ? name : ""
+            }
+            return true
+        }, nil)
+        return result
     }
 }
 

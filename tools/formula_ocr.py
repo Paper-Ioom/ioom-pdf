@@ -5,10 +5,10 @@ import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import closing
-from ctypes import c_double, create_string_buffer
+from ctypes import byref, c_double, create_string_buffer
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
-from functools import cached_property
+from functools import cache, cached_property
 from hashlib import sha256
 import json
 import math
@@ -23,7 +23,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdf
 
 
-MATH_FONT = re.compile(r"^(?:CM(?:MI|SY|EX|R\d|BX|SS)|LM(?:Math|Roman|Mono|Sans)|MS[AB]M|[A-Za-z-]+Math)")
+MATH_FONT = re.compile(r"^(?:TeX-math[ax]\d+$|CM(?:MI|SY|EX|R\d|BX|SS)|LM(?:Math|Roman|Mono|Sans)|MS[AB]M|[A-Za-z-]+Math)")
 UPRIGHT_MATH_FONT = re.compile(r"^(?:CMR\d|LM(?:Roman|Mono|Sans))")
 GREEK = dict(zip("αβγδεζηθικλμνξοπρστυφχψωΓ∆ΔΘΛΞΠΣΥΦΨΩ", (
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi o pi rho sigma "
@@ -36,20 +36,74 @@ SYMBOLS.update({
     "∑": r"\sum ", "∏": r"\prod ", "∫": r"\int ", "√": r"\sqrt ", "∂": r"\partial ", "∇": r"\nabla ",
     "∞": r"\infty ", "∈": r"\in ", "∉": r"\notin ", "∅": r"\varnothing ", "∼": r"\sim ",
     "≤": r"\leq ", "≥": r"\geq ", "≠": r"\ne ", "≈": r"\approx ", "≡": r"\equiv ",
-    "∥": r"\Vert ", "∣": r"\mid ", "→": r"\to ", "↔": r"\leftrightarrow ", "⇒": r"\implies ",
+    "∥": r"\Vert ", "∣": r"\mid ", "→": r"\to ", "↔": r"\leftrightarrow ", "⇒": r"\implies ", "⊙": r"\odot ",
     "′": "'", "″": "''", "…": r"\ldots ", "⋯": r"\cdots ", "⊤": r"\top ",
+    "◦": r"\circ ", "∘": r"\circ ", "∧": r"\wedge ", "∨": r"\vee ", "¬": r"\neg ",
+    "⊆": r"\subseteq ", "∖": r"\setminus ", "∗": r"\ast ",
     "⌊": r"\lfloor ", "⌋": r"\rfloor ", "⌈": r"\lceil ", "⌉": r"\rceil ",
     "⟨": r"\langle ", "⟩": r"\rangle ", "〈": r"\langle ", "〉": r"\rangle ",
     "{": r"\{", "}": r"\}", "%": r"\%", "&": r"\&", "#": r"\#", "_": r"\_",
 })
+# These Type 1 fonts can expose legacy slot names as unrelated Unicode
+# characters. Keep the PDFium text separately for alignment with PDFKit.
+TEX_MATHA = {
+    "p": "(", "q": ")", "r": "[", "s": "]", "t": "{", "u": "}",
+    "“": "=", "´": "−", "`": "+", "ˆ": "×", "¨": "·", "˘": "±", "{": "/",
+    "ď": "≤", "ě": "≥", "ă": "<", "ą": ">", "‰": "≠", "«": "≈", "!": "≪",
+    "P": "∈", "Y": "∪", "Ð": "←", "@": "∀", "?": "√", "1": "′", "˚": "∗",
+}
+TEX_MATHX = {"ÿ": "∑", "ř": "∑", "ˆ": "(", "˙": ")", "´": "(", "¯": ")", "a": "√"}
+SYMBOLS.update({"ϵ": r"\epsilon ", "≪": r"\ll ", "Ω": r"\Omega ", "∪": r"\cup ", "←": r"\gets ", "∀": r"\forall "})
+
+
+# Only use these slots for glyphs with ink. CR and space may instead be
+# layout inserted by PDFium. The same code points in text fonts stay untouched.
+CMEX_SLOTS = {0: "(", 1: ")", 2: "[", 3: "]", 13: "∥", 16: "(", 17: ")", 18: "(", 19: ")",
+              20: "[", 21: "]", 32: "("}
+
+# For subset fonts these slots can be reassigned. Only translate known glyph
+# names from the page's PDF /Differences table, never arbitrary PDF strings.
+MATH_GLYPH_NAMES = {
+    "summationtext": "∑", "summationdisplay": "∑", "producttext": "∏", "productdisplay": "∏",
+    "integraltext": "∫", "integraldisplay": "∫", "bardbl": "∥", "vextenddouble": "∥",
+    "vextendsingle": "|", "bracelefttp": "⎧", "braceleftmid": "⎨", "braceleftbt": "⎩", "braceex": "⎪",
+    "bracehtipupleft": "|", "bracehtipdownright": "{", "bracehtipdownleft": "z", "bracehtipupright": "}",
+    "prime": "′", "emptyset": "∅", "union": "∪", "arrowleft": "←", "arrowright": "→",
+    "element": "∈", "nabla": "∇", "universal": "∀", "lessequal": "≤", "greaterequal": "≥",
+    "asteriskmath": "∗", "negationslash": "\u0338", "reflexsubset": "⊆", "epsilon1": "ϵ",
+    **{stem + suffix: symbol for stem, symbol in (
+        ("parenleft", "("), ("parenright", ")"), ("bracketleft", "["), ("bracketright", "]"),
+        ("braceleft", "{"), ("braceright", "}"), ("radical", "√")
+    ) for suffix in ("big", "Big", "bigg", "Bigg")},
+}
+
+
+def tex_encoding(font):
+    if font == "txex":
+        return {"!": ")", '"': "[", "#": "]", "P": "∑", "X": "∑", "Q": "∏", "Y": "∏",
+                "R": "∫", "Z": "∫", "p": "√", "q": "√", "r": "√", "s": "√"}
+    if re.fullmatch(r"TeX-matha\d+", font):
+        return TEX_MATHA
+    if re.fullmatch(r"TeX-mathx\d+", font):
+        return TEX_MATHX
+    if re.fullmatch(r"CMEX\d+", font):
+        # Large brackets, wide hats and fixed-size radicals in Computer Modern.
+        return {'"': "[", "#": "]", "!": ")", "h": "[", "i": "]", "b": "ˆ", "c": "ˆ", "d": "ˆ",
+                "p": "√", "q": "√", "r": "√", "s": "√"}
+    if re.fullmatch(r"CMSY\d+", font):
+        return {"k": "∥"}
+    return {}
+
+
 ACCENTS = {"¯": "bar", "ˆ": "hat", "˜": "tilde", "˙": "dot", "̈": "ddot", "⃗": "vec"}
 SCRIPT_DIGITS = dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789"))
 OPERATORS = set("=+-−±×·∈∉≈≠≤≥∣|/<>→∼")
 FORMULA_PUNCTUATION = set("()[]{}.,;:!?")
 NAMED_OPERATORS = {"argmax": r"\operatorname{arg\,max} ", "argmin": r"\operatorname{arg\,min} ",
                    "sign": r"\operatorname{sign} ", "w.p.": r"\text{w.p.}\quad ",
-                   **{name: "\\" + name + " " for name in ("min", "max", "log", "exp", "lim", "sin", "cos", "sup", "inf")}}
-OPERATOR_WORD = re.compile(r"w\.p\.|argmax|argmin|sign|min|max|log|exp|lim|sin|cos|sup|inf")
+                   **{name: "\\" + name + " " for name in ("min", "max", "log", "ln", "exp", "lim", "sin", "cos", "sup", "inf")}}
+NAMED_OPERATORS.update({"softmax": r"\operatorname{softmax} ", "polylog": r"\operatorname{polylog} ", "and": r"\quad\text{and}\quad "})
+OPERATOR_WORD = re.compile(r"softmax|polylog|w\.p\.|argmax|argmin|sign|min|max|log|ln(?=\()|exp|lim|sin|cos|sup|inf")
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +116,7 @@ class Glyph:
     rect: tuple
     latex: str | None = None
     mapped: bool = True
+    raw_char: str | None = None
 
     @property
     def math(self):
@@ -75,8 +130,9 @@ class Glyph:
 
 
 class Page:
-    def __init__(self, page, *, check_mapping=False):
+    def __init__(self, page, *, check_mapping=False, math_glyphs=None):
         self.page = page
+        self.math_glyphs = math_glyphs or {}
         self.check_mapping = check_mapping
         self.unmapped_centers = []
         self.width, self.height = page.get_size()
@@ -105,10 +161,25 @@ class Page:
             box_at = pdf.FPDFText_GetCharBox
             size_at = pdf.FPDFText_GetFontSize
             mapping_error_at = pdf.FPDFText_HasUnicodeMapError
+            matrix = pdf.FS_MATRIX()
             upright = self.rotation == 0
             page_left, page_top = self.l, self.t
             for index in range(text.count_chars()):
-                char_id = unicode_at(raw, index)
+                char_id = source_id = unicode_at(raw, index)
+                # CMEX slot 13 is an extensible double bar. PDFium also emits
+                # synthetic CRs, which have no painted box or CMEX font.
+                if (char_id <= 32 and box_at(raw, index, left, right, bottom, top)
+                        and right.value > left.value and top.value > bottom.value):
+                    length = font_at(raw, index, font_buffer, len(font_buffer), None)
+                    face = font_buffer.value.split(b"+")[-1] if 0 < length <= len(font_buffer) else b""
+                    name = self.math_glyphs.get(face.decode(errors="replace"), {}).get(str(char_id))
+                    if name is not None and mapping_error_at(raw, index):
+                        if name in MATH_GLYPH_NAMES:
+                            char_id = ord(MATH_GLYPH_NAMES[name])
+                    elif (face.startswith(b"CMEX") or face == b"txex") and char_id in CMEX_SLOTS:
+                        char_id = ord(CMEX_SLOTS[char_id])
+                    elif face.startswith(b"CMMI") and char_id == 15:
+                        char_id = ord("ϵ")
                 if not 32 <= char_id <= 0x10ffff or 0xd800 <= char_id <= 0xdfff:
                     if (self.check_mapping and (char_id == 0 or mapping_error_at(raw, index))
                             and box_at(raw, index, left, right, bottom, top)
@@ -122,8 +193,8 @@ class Page:
                 font_info = font_names.get(name)
                 if font_info is None:
                     font = name.decode(errors="replace").split("+")[-1]
-                    font_names[name] = font_info = (font, bool(MATH_FONT.match(font)))
-                font, math_font = font_info
+                    font_names[name] = font_info = (font, bool(MATH_FONT.match(font)), tex_encoding(font))
+                font, math_font, encoding = font_info
                 if not origin_at(raw, index, x, y):
                     continue
                 # PDFium returns this box in left, right, bottom, top order.
@@ -140,7 +211,35 @@ class Page:
                                  max(first[0], last[0]), max(first[1], last[1]))
                     origin = self.point(x.value, y.value)
                 mapped = not self.check_mapping or not math_font or mapping_error_at(raw, index) == 0
-                yield Glyph(chr(char_id), font, size_at(raw, index), *origin, rectangle, mapped=mapped)
+                raw_char = chr(char_id)
+                char = encoding.get(raw_char, raw_char) if source_id == char_id else raw_char
+                if source_id in (18, 19, 20, 21):
+                    raw_char = chr(source_id)
+                size = size_at(raw, index)
+                # Some publishers set Tf to one unit and scale the text
+                # matrix instead. Its vertical axis includes rotation.
+                if 0 < size <= 1.5 and pdf.FPDFText_GetMatrix(raw, index, byref(matrix)):
+                    effective = size * math.hypot(matrix.c, matrix.d)
+                    if 2 <= effective <= 256:
+                        size = effective
+                if (font.startswith("CMEX") and char in "()" and source_id == ord(char)
+                        and mapping_error_at(raw, index) and rectangle[3] - rectangle[1] > 2.7 * size):
+                    # In CMEX slots 40/41 encode the largest fixed braces.
+                    char = "{" if char == "(" else "}"
+                if char == "\\" and (font.startswith("CMSY") or font == "txsy"):
+                    char = "∖"
+                if font.startswith("CMSY") and char in "06" and mapping_error_at(raw, index):
+                    # The legacy symbol font stores a prime and a negation
+                    # overlay in slots that look like text digits.
+                    char = "′" if char == "0" else "\u0338"
+                if font == "txsyc" and char == "," and mapping_error_at(raw, index):
+                    # TX slot 44 is a struck equality. A punctuation mark has
+                    # much less ink and must never trigger this substitution.
+                    width, height = rectangle[2] - rectangle[0], rectangle[3] - rectangle[1]
+                    if .4 * size < width < .9 * size and .4 * size < height < .9 * size:
+                        char = "≠"
+                yield Glyph(char, font, size, *origin, rectangle, mapped=mapped,
+                            raw_char=raw_char if raw_char != char else None)
 
     @cached_property
     def glyph_index(self):
@@ -210,16 +309,44 @@ class Page:
     def horizontal_rules(self):
         """Return the ink bounds of straight PDF rules in upright coordinates."""
         rules = []
-        for path in self.page.get_objects(filter=[pdf.FPDF_PAGEOBJ_PATH], max_depth=1):
-            if not 2 <= pdf.FPDFPath_CountSegments(path.raw) <= 5:
+        # PDFium reports a path in its immediate container's coordinate system.
+        # Objects arrive depth first. Each parent form contributes one transform.
+        transforms = [pdfium.PdfMatrix()]
+        kinds = [pdf.FPDF_PAGEOBJ_PATH, pdf.FPDF_PAGEOBJ_FORM, pdf.FPDF_PAGEOBJ_IMAGE]
+        for path in self.page.get_objects(filter=kinds, max_depth=6):
+            if path.level >= len(transforms) or transforms[path.level] is None:
+                continue
+            transform = transforms[path.level]
+            if path.type == pdf.FPDF_PAGEOBJ_FORM:
+                del transforms[path.level + 1:]
+                try:
+                    transforms.append(path.get_matrix().multiply(transform))
+                except pdfium.PdfiumError:
+                    transforms.append(None)
+                continue
+            # Some older TeX exports paint a scaled 1 × 1 stencil instead
+            # of a path. Check the mask metadata without decoding any bitmap.
+            stencil = path.type == pdf.FPDF_PAGEOBJ_IMAGE
+            segments = 0 if stencil else pdf.FPDFPath_CountSegments(path.raw)
+            if not stencil and not 2 <= segments <= 5:
                 continue
             try:
+                if stencil and path.get_size() != (1, 1):
+                    continue
                 left, bottom, right, top = path.get_pos()
+                if stencil:
+                    meta = path.get_metadata()
+                    if meta.bits_per_pixel != 1 or meta.colorspace != pdf.FPDF_COLORSPACE_UNKNOWN:
+                        continue
             except pdfium.PdfiumError:
                 continue
-            a, b = self.point(left, bottom), self.point(right, top)
+            a = self.point(*transform.on_point(left, bottom))
+            b = self.point(*transform.on_point(right, top))
             x0, x1 = sorted((a[0], b[0]))
-            if x1 - x0 >= 1.7 and abs(a[1] - b[1]) <= 1.20:
+            # PDFium expands stroked line bounds on both sides. Larger TX
+            # rules exceed 1.2 pt even though their centerline is horizontal.
+            max_height = 1.6 if segments == 2 and x1 - x0 >= 4 else 1.2
+            if x1 - x0 >= 1.7 and abs(a[1] - b[1]) <= max_height:
                 rules.append((x0, x1, (a[1] + b[1]) / 2))
         return rules
 
@@ -302,34 +429,869 @@ class ImageRecognizer:
         if key in self.cache:
             return self.cache[key]
         limit = min(672 / image.width, 192 / image.height)
-        input_image = self.tensor(image, min(1, limit))
+        factor = min(1, limit)
+        input_image = self.tensor(image, factor)
         target = (int(np.argmax(self.resizer.run(None, {"input": input_image})[0])) + 1) * 32
         if abs(target - input_image.shape[-1]) >= 32:
-            input_image = self.tensor(image, min(limit, target / image.width))
+            factor = min(limit, target / image.width)
+            input_image = self.tensor(image, factor)
+        value = self._decode(input_image)[0]
+        if value and not paired_fences(value):
+            # An unmatched \right cannot render. Recheck just below the
+            # resizer's 32-pixel bin, never delete a delimiter by guessing.
+            width = round(image.width * factor)
+            value = self.recheck_fences(image, width)
+        self.cache[key] = value
+        return value
+
+    def recheck_fences(self, image, width):
+        if width < 64:
+            return None
+        reads = self.scan_candidates(image, image.width, (width - 16, width - 8))
+        first = next(reads, None)
+        if not first or first[1] > .02:
+            return None
+        second = next(reads, None)
+        if not second or second[1] > .02:
+            return None
+        # A slanted equality bar is typographic. Do not relax the direction
+        # or strictness of the relation, or any script on the operands.
+        def relation_style(value):
+            return re.sub(r"\\(geq|leq)slant(?![a-zA-Z])", r"\\\1", value)
+
+        return first[0] if relation_style(first[0]) == relation_style(second[0]) else None
+
+    def _decode(self, input_image, *, score=False):
         context = self.encoder.run(None, {"input": input_image})[0]
         # Bound a malformed/repeating decode by the width of the valid crop.
         max_tokens = min(208, max(36, input_image.shape[-1] // 3))
+        if score:
+            max_tokens = min(208, max(72, input_image.shape[-1] // 2))
+        cost = 0.
         tokens = np.empty((1, max_tokens + 1), dtype=np.int64)
         mask = np.ones(tokens.shape, dtype=bool)
         tokens[0, 0] = 1
         for i in range(1, max_tokens + 1):
-            output = self.decoder.run(None, {"x": tokens[:, :i], "mask": mask[:, :i], "context": context})[0]
-            token = int(np.argmax(output[0, -1]))
+            logits = self.decoder.run(None, {"x": tokens[:, :i], "mask": mask[:, :i], "context": context})[0][0, -1]
+            token = int(np.argmax(logits))
+            if score:
+                cost += math.log(float(np.exp(logits - logits[token]).sum()))
+            # A view of the last row retains the whole prefix × vocabulary
+            # allocation. Release it before the next decoder call.
+            del logits
             if token == 2:
                 value = self.tokenizer.decode(tokens[0, 1:i].tolist()).replace(" ", "").replace("Ġ", " ").strip()
                 value = value.replace(r"\bf{", r"\mathbf{").replace(r"\bold{", r"\mathbf{")
-                self.cache[key] = value if valid_latex(value) else None
-                return self.cache[key]
+                return (value, cost / i) if valid_latex(value) else (None, math.inf)
             tokens[0, i] = token
-        self.cache[key] = None
+            if score and i >= 32 and i % 8 == 0:
+                # Do not spend the rest of the token budget on a decoder
+                # loop that already fails the complete-candidate check.
+                prefix = self.tokenizer.decode(tokens[0, 1:i + 1].tolist())
+                if repeated_scan_text(prefix.replace(" ", "").replace("Ġ", " ")):
+                    return None, math.inf
+        return None, math.inf
+
+    def scan_candidates(self, image, em, targets=(16, 19, 21)):
+        """Use the measured tag height as a font scale. Cost ranks decodes of the same ink."""
+        limit = min(672 / image.width, 192 / image.height)
+        seen = set()
+        first = None
+        for target in targets:
+            factor = min(limit, target / em)
+            size = round(image.width * factor), round(image.height * factor)
+            if size in seen:
+                continue
+            seen.add(size)
+            value, cost = self._decode(self.tensor(image, factor), score=True)
+            if value:
+                value = compact_scan(value).removeprefix("{}")
+            if value and cost < .075 and plausible_scan(value):
+                yield value, cost
+                # Only the initial pass can end early. Explicit retries
+                # (scripts, ambiguous letters, fractions) retain all votes.
+                if targets == (16, 19, 21) and cost <= .0075:
+                    if value == first:
+                        return
+                    first = value
+
+    def scanned(self, image, em, *, observe=None):
+        image = trim_ink(image)
+        if image.height < .4 * em or image.width < em:
+            return None
+        # A multi-line derivation can put the LHS above and entirely to the
+        # left of the next line. Require the relation in the second crop.
+        ink = np.asarray(image) < 155
+        bands = ink_bands(ink.any(axis=1), .40 * em)
+        if len(bands) == 2:
+            top, bottom = [ink[a:b].any(axis=0).nonzero()[0] for a, b in bands]
+            if top[-1] < bottom[0]:
+                parts = [trim_ink(image.crop((0, a, image.width, b))) for a, b in bands]
+                lhs, rhs = [best_scan(self.scan_candidates(part, em)) for part in parts]
+                if lhs and rhs and rhs.startswith("=") and "=" not in lhs:
+                    return r"\begin{gathered}" + lhs + r" \\ " + rhs + r"\end{gathered}"
+                return None
+
+        grid = scan_grid(ink, em)
+        choices = list(self.scan_candidates(image, em))
+        if grid:
+            kind, _, rows, columns = grid
+            # Whole-image recognition can turn a matrix into a binomial or
+            # drop a column. Check both dimensions before trusting its cells.
+            whole = best_scan((v, cost) for v, cost in choices if matches_grid(v, kind, len(rows), len(columns)))
+            return whole or self.scan_cells(image, em, grid)
+        fractions = {v.count(r"\frac") for v, _ in choices}
+        if len(fractions) > 1 and max(fractions) >= 3:
+            minimum = nested_fraction_count(ink, em)
+            if minimum >= 3:
+                # Slight changes to the horizontal raster can separate a
+                # small numerator from its bar at low scan resolutions.
+                for ratio in (.96, 1.04):
+                    adjusted = image.resize((round(image.width * ratio), image.height), Image.Resampling.LANCZOS)
+                    choices.extend(self.scan_candidates(adjusted, em, (20,)))
+                choices.extend(self.scan_candidates(image, em, (23,)))
+                return best_scan((v, c) for v, c in choices if v.count(r"\frac") >= minimum)
+        retry = ()
+        if not choices or min(cost for _, cost in choices) > .015:
+            retry = (20, 22)
+        elif len({v.count("_") for v, _ in choices}) > 1:
+            # Resolve a disputed script using two intermediate scales.
+            retry = (17, 22)
+        if retry:
+            choices.extend(self.scan_candidates(image, em, retry))
+        result = best_scan(choices)
+        if result and disputed_calligraphy(result, choices):
+            result = self.confirm_calligraphy(result, image, ink, em, choices, retry)
+        if result and "_{-}" in result:
+            result = scan_identifiers(result, ink, em)
+        primary = ambiguous_letters(result) if result else []
+        if not primary:
+            # A short, sans-serif v can be decoded as a capital. Inspect
+            # only this scripted position. Other capitals stay untouched.
+            if not result or "V" not in result or leading_italic(result) != "V":
+                return result
+            primary = ["V"]
+        shape = None
+        if len(primary) == 1 and leading_italic(result) == primary[0]:
+            shape = leading_italic_shape(image, ink, em, result)
+        reads = list(choices)
+        output = self.resolve_italic(image, em, result, primary, choices, retry, shape, reads)
+        if (observe is not None and shape and shape.letter and not leading_fraction(result)
+                and (shape.strong or primary != ["V"])):
+            observe(image, ink, em, shape, reads, output)
+        return output
+
+    def confirm_calligraphy(self, result, image, ink, em, choices, retry):
+        """Verify a single change of alphabet on the short side of an equality."""
+        relation = scanned_equals(ink, em)
+        if not relation:
+            return None
+        end, width, _, _ = relation
+        if end - width > image.width * .45 or end <= width:
+            return None
+        plain = plain_alphabet(result)
+        lhs, equals, rhs = plain.partition("=")
+        if not equals or not lhs or not rhs or ambiguous_letters(plain):
+            return None
+        # The same symbol must have been read in both alphabets in this
+        # formula. Do not repair an unrelated letter or a different script.
+        disputed = {m[1] for v, cost in choices if cost <= .02 and plain_alphabet(v) == plain
+                    for m in CALLIGRAPHIC.finditer(v) if m[1] in lhs and m[1] in rhs}
+        if len(disputed) != 1:
+            return None
+        left = trim_ink(image.crop((0, 0, end - width, image.height)))
+        local = list(self.scan_candidates(left, em, (21, 22)))
+        if len(local) != 2 or local[0][0] != local[1][0] or max(c for _, c in local) > .02:
+            return None
+        styled = local[0][0]
+        if (min(c for _, c in local) > .0075 or plain_alphabet(styled) != lhs
+                or CALLIGRAPHIC.findall(styled) != list(disputed)):
+            return None
+        # Require two full decodes matching every token outside the
+        # proposed change. Never count a capped or repeated scale twice.
+        support = sum(v == plain and c <= .02 for v, c in choices)
+        if support < 2 and not retry and min(672 / image.width, 192 / image.height) * em > 22:
+            for v, c in self.scan_candidates(image, em, (20, 22)):
+                support += int(v == plain and c <= .02)
+                if support >= 2:
+                    break
+        return styled + "=" + rhs if support >= 2 else None
+
+    def resolve_italic(self, image, em, result, primary, choices, retry, shape, reads):
+        if primary == ["V"] and shape is None:
+            # A tall capital needs no substitution. If the rest is split
+            # between two low-loss reads, break the tie at smaller sizes
+            # without letting a different letter change the capital.
+            capitals = [(v, c) for v, c in choices if c <= .02 and leading_italic(v) == "V"]
+            if not retry and len({v for v, _ in capitals}) > 1:
+                capitals.extend((v, c) for v, c in self.scan_candidates(image, em, (14, 15))
+                                if c <= .02 and leading_italic(v) == "V")
+                return best_scan(capitals)
+            return result
+        if primary == ["V"] and not shape.strong:
+            return None
+        if shape is not None and shape.letter is None:
+            return None
+
+        def alternatives():
+            for v, cost in self.scan_candidates(image, em, (14, 15)):
+                reads.append((v, cost))
+                yield v
+
+        alternate = alternatives()
+        if shape:
+            # Agreement about the first letter says nothing about other
+            # symbols. Require independent support for the rest of the
+            # expression, especially if another letter or script changed.
+            rest = replace_leading_italic(result)
+
+            def supports_rest(candidate, cost):
+                return cost <= .02 and replace_leading_italic(candidate) == rest
+
+            supporting = [cost for v, cost in choices if supports_rest(v, cost)]
+            if not supporting:
+                return None
+            # Two mediocre votes can outvote a better reading of a
+            # different symbol. Ask for another vote in this case.
+            disputed = (len(supporting) == 2 and min(supporting) > .0075
+                        and min(c for _, c in choices) < min(supporting))
+            if len(supporting) < 2 or disputed:
+                # A retry above might already include scale 22. Never count
+                # an identical decode twice as corroborating evidence.
+                if retry:
+                    return None
+                if disputed:
+                    # Interpolate between the primary targets (16, 19, 21).
+                    # Enlarging again can lose a small nested superscript.
+                    extra = (18, 20)
+                elif primary == ["V"]:
+                    extra = (18, 14, 15)
+                elif shape.strong and min(supporting) <= .0075:
+                    extra = (22, 14, 15)
+                else:
+                    extra = (22,)
+                # For a capped tensor, a larger target would only repeat
+                # the final primary decode. Smaller targets can still help.
+                limit = min(672 / image.width, 192 / image.height) * em
+                extra = tuple(scale for scale in extra if scale < limit)
+                for v, cost in self.scan_candidates(image, em, extra):
+                    reads.append((v, cost))
+                    if supports_rest(v, cost):
+                        break
+                else:
+                    # For a weak letter, an alternative read can only
+                    # nominate a local candidate for page corroboration.
+                    if (not shape.strong and not leading_fraction(result)
+                            and len({replace_leading_italic(v) for v, c in choices if c <= .02}) > 1):
+                        for v in alternate:
+                            if leading_italic(v) == shape.letter:
+                                break
+                    return None
+            if primary == [shape.letter]:
+                return result
+            # A close match needs an actual decoder vote at the same
+            # position. Strong, well-separated shapes can supply a letter
+            # that every scale confused, but only after the rest was verified.
+            if not shape.strong:
+                def agrees(v):
+                    return (leading_italic(v) == shape.letter
+                            and leading_fraction(v) == leading_fraction(result))
+
+                if not any(agrees(v) for v, _ in choices) and not any(agrees(v) for v in alternate):
+                    return None
+            # Keep all other tokens, including the winning scripts.
+            return replace_leading_italic(result, shape.letter)
+        first = ambiguous_letters(next(alternate, ""))
+        if first != primary and len(first) == len(primary):
+            if ambiguous_letters(next(alternate, "")) == first:
+                return None
+        return result
+
+    def scan_cells(self, image, em, grid):
+        kind, end, rows, columns = grid
+        prefix = trim_ink(image.crop((0, 0, end, image.height)))
+        lhs, lines = None, []
+        for top, bottom in rows:
+            cells = []
+            for left, right in columns:
+                # Isolated digits are highly ambiguous to the decoder. Keep
+                # the printed "LHS =" with each cell and require agreement.
+                cell = image.crop((left, top, right, bottom))
+                height = max(prefix.height, cell.height)
+                pair = Image.new("L", (prefix.width + round(.3 * em) + cell.width, height), 255)
+                pair.paste(prefix, (0, (height - prefix.height) // 2))
+                pair.paste(cell, (pair.width - cell.width, (height - cell.height) // 2))
+                options = []
+                for value, cost in self.scan_candidates(trim_ink(pair), em, (19, 22, 16)):
+                    head, sep, body = value.partition("=")
+                    if head and sep and body and body[0] not in "^_=" and (lhs is None or head == lhs):
+                        options.append((value, cost))
+                        if cost < .005:
+                            break
+                value = best_scan(options)
+                if not value:
+                    return None
+                lhs, body = value.split("=", 1)
+                cells.append(body)
+            lines.append("&".join(cells))
+        return lhs + r"=\begin{" + kind + "}" + r" \\ ".join(lines) + r"\end{" + kind + "}"
+
+
+def ink_bands(projection, gap):
+    """Half-open intervals of ink separated by at least gap blank pixels."""
+    points = np.flatnonzero(projection)
+    if not len(points):
+        return []
+    groups = np.split(points, np.flatnonzero(np.diff(points) > gap) + 1)
+    return [(int(group[0]), int(group[-1]) + 1) for group in groups]
+
+
+def nested_fraction_count(ink, em):
+    """Count inner bars with ink above and below, within a larger fraction."""
+    bars = []
+    margin = max(2, round(.05 * em))
+    for y in range(margin, len(ink) - margin):
+        for left, right in ink_bands(ink[y], 1):
+            if right - left < .32 * em or ink[y - margin:y + margin + 1:2 * margin, left:right].any():
+                continue
+            if not any(abs(y - cy) <= margin and abs(x - left) <= margin for cy, x, _ in bars):
+                bars.append((y, left, right))
+    if not bars:
+        return 0
+    center, start, end = max(bars, key=lambda b: b[2] - b[1])
+    count = 1
+    for y, left, right in bars:
+        if left < start or right > end or abs(center - y) < em * .35:
+            continue
+        top, bottom = (0, center - margin) if y < center else (center + margin, len(ink))
+        middle = (left + right) // 2
+        area = ink[:, middle - margin:middle + margin + 1]
+        if area[top:y - margin].any() and area[y + margin:bottom].any():
+            count += 1
+    return count
+
+
+def scan_grid(ink, em):
+    """Detect a small, regularly spaced array following a printed equals sign."""
+    height, width = ink.shape
+    if height < 1.8 * em:
         return None
+    spans = ink_bands(ink.any(axis=0), 1)
+    tall = [i for i, (a, b) in enumerate(spans)
+            if b - a < .7 * em and ink[:, a:b].any(axis=1).mean() > .94]
+    if not tall or tall[0] < 2 or len(tall) > 2:
+        return None
+    left, start = spans[tall[0]]
+    x, end = spans[tall[0] - 1]
+    bars = ink_bands(ink[:, x:end].any(axis=1), 1)
+    if len(bars) != 2 or any(b - a > .12 * em for a, b in bars) or end - x < .4 * em:
+        return None
+    delimiter = ink[:, left:start]
+    if len(tall) == 2 and spans[tall[1]][1] == width:
+        stop = spans[tall[1]][0]
+        kind = "bmatrix" if delimiter.mean(axis=0).max() > .85 else "pmatrix"
+    elif (len(tall) == 1 and delimiter.shape[1] >= .25 * em
+          and delimiter.mean(axis=0).max() < .85
+          and delimiter[height // 3:2 * height // 3].any(axis=0).mean() > .5):
+        stop, kind = width, "cases"
+    else:
+        return None
+    inside = ink[:, start:stop]
+    rows = ink_bands(inside.any(axis=1), .25 * em)
+    columns = [(start + a, start + b) for a, b in ink_bands(inside.any(axis=0), .72 * em)]
+    if not (2 <= len(rows) <= 4 and 2 <= len(columns) <= 4 and len(rows) * len(columns) <= 12):
+        return None
+    if kind == "cases" and len(columns) != 2:
+        return None
+    if any(not ink[y:z, a:b].any() for y, z in rows for a, b in columns):
+        return None
+    return kind, end, rows, columns
+
+
+def matches_grid(value, kind, height, width):
+    if r"\begin{" + kind + "}" not in value:
+        opening, closing = {"bmatrix": ("[", "]"), "pmatrix": ("(", ")"), "cases": (r"\{", ".")}[kind]
+        if not (r"\begin{array}" in value and opening in value and closing in value):
+            return False
+    rows = value.split(r"\\")
+    return len(rows) == height and all(row.count("&") == width - 1 for row in rows)
+
+
+def compact_scan(value):
+    return re.sub(r"(?<![a-zA-Z]) +| +(?![a-zA-Z])", "", value)
+
+
+def repeated_scan_text(value):
+    return re.search(r"(.{12,})\1", compact_scan(value)) is not None
+
+
+def paired_fences(value):
+    r"""Check scalable delimiter order and TeX grouping, ignoring commands like \rightarrow."""
+    if r"\left" not in value and r"\right" not in value:
+        return True
+    stack = []
+    for token in re.findall(r"\\\\|\\[{}]|\\(?:left|right)(?![a-zA-Z])|[{}]", value):
+        if token in ("{", r"\left"):
+            stack.append(token)
+        elif token in ("}", r"\right"):
+            expected = "{" if token == "}" else r"\left"
+            if not stack or stack.pop() != expected:
+                return False
+    return not stack
+
+
+def plausible_scan(value):
+    if any(token in value for token in (r"\atop", r"\overset", r"\frac{}", "^{}", "_{}", "=^", "=_")):
+        return False
+    if not paired_fences(value):
+        return False
+    envs = re.findall(r"\\begin\{([a-z]+)\}", value)
+    if envs != list(reversed(re.findall(r"\\end\{([a-z]+)\}", value))):
+        return False
+    if not envs and (r"\\" in value or "&" in value or "begin{" in value or "end{" in value):
+        return False
+    # Reject a decoder loop which repeats the same equation in the same crop.
+    return not repeated_scan_text(value)
+
+
+CALLIGRAPHIC = re.compile(r"(?:\\mathcal\s*\{\s*|\{\s*\\cal\s+)([A-Z])\s*\}")
+
+
+def plain_alphabet(value):
+    return compact_scan(CALLIGRAPHIC.sub(r" \1 ", value))
+
+
+def disputed_calligraphy(result, choices):
+    # A plain winner can also have lost the only calligraphic occurrence.
+    if not any(r"\cal" in v or r"\mathcal" in v for v, _ in choices):
+        return False
+    reads = [v for v, cost in choices if cost <= .02]
+    letters = {letter for v in (*reads, result) if r"\cal" in v or r"\mathcal" in v
+               for letter in CALLIGRAPHIC.findall(v) if letter in CALLIGRAPHIC.sub("", v)}
+    for letter in letters:
+        def positions(value):
+            tokens = CALLIGRAPHIC.sub(lambda m: "@" + m[1], value)
+            return tuple(t.startswith("@") for t in re.findall("@?" + letter, tokens))
+
+        expected = positions(result)
+        votes = [positions(v) for v in reads]
+        if any(v != expected for v in votes) and (not any(expected) or votes.count(expected) < 2):
+            return True
+    return False
+
+
+IDENTIFIER_JOIN = re.compile(r"(?<![a-zA-Z\\])((?:[a-z] *){3,})_\{-\}(?=(?: *[a-z]){3,})")
+
+
+def scan_identifiers(value, ink, em):
+    """Disambiguate repeated literal underscores from mathematical subscripts."""
+    count = value.count("_{-}")
+    if count < 2 or len(IDENTIFIER_JOIN.findall(value)) != count:
+        return value
+    relation = scanned_equals(ink, em)
+    if not relation:
+        return value
+    end, _, upper, lower = relation
+    center = (upper + lower) / 2
+    # A literal underscore is below the baseline. A minus sign in an
+    # index normally sits higher and is shorter. Require one row of
+    # matching, isolated strokes and a one-to-one count.
+    for y in range(round(center + .36 * em), min(len(ink), round(center + .55 * em))):
+        runs = [(a, b) for a, b in ink_bands(ink[y, end:], 1) if .45 * em <= b - a <= .8 * em]
+        if len(runs) != count:
+            continue
+        gap = max(2, round(.15 * em))
+        if all(ink[y-gap:y+gap, end+a+1:end+b-1].any(axis=1).sum() <= .13 * em for a, b in runs):
+            return value.replace("_{-}", r"\_")
+    return value
+
+
+AMBIGUOUS_LETTER = re.compile(r"\\nu(?![a-zA-Z])|(?<![a-zA-Z\\])v(?![a-zA-Z])")
+
+
+def ambiguous_letters(value):
+    return AMBIGUOUS_LETTER.findall(value)
+
+
+LEADING_ITALIC = re.compile(r"[^=]*=\{*(?:\\frac\{)?(v|V|\\nu)(?=[_^])")
+
+
+def leading_italic(value):
+    match = LEADING_ITALIC.match(value) if value.count("=") == 1 else None
+    return match[1] if match else None
+
+
+def replace_leading_italic(value, replacement=""):
+    match = LEADING_ITALIC.match(value) if value.count("=") == 1 else None
+    if not match:
+        return None
+    return value[:match.start(1)] + replacement + value[match.end(1):]
+
+
+def leading_fraction(value):
+    return value.partition("=")[2].lstrip("{").startswith(r"\frac{")
+
+
+@dataclass(frozen=True, slots=True)
+class ItalicMatch:
+    # A missing letter means a plausible but inconclusive shape. Returning
+    # no match at all is reserved for unrelated typefaces or layouts.
+    letter: str | None
+    strong: bool = False
+
+
+@cache
+def italic_profiles():
+    """Unit-length stroke profiles for v and nu, built once per worker."""
+    # Left/right extents of each stroke at selected heights on an 18-unit
+    # grid. Measured on isolated glyphs, independently of the test formulas.
+    # At the join, the second stroke may narrow to zero.
+    rows = (0, 1, 2, 4, 6, 8, 10, 12, 14, 16, 17)
+    # Stroke boundaries in tenths of a unit, paired v then nu.
+    shapes = (
+        (
+            # txfonts
+            (
+                (28, 2, 29, 35, 38, 41, 42, 44, 45, 45, 46),
+                (55, 58, 60, 64, 67, 69, 71, 73, 75, 70, 60),
+                (126, 123, 126, 139, 133, 122, 108, 93, 75, 60, 50),
+                (150, 157, 159, 155, 146, 135, 120, 104, 88, 70, 60),
+            ),
+            (
+                (39, 2, 23, 39, 44, 48, 49, 48, 46, 43, 42),
+                (55, 61, 65, 71, 74, 76, 75, 72, 70, 66, 58),
+                (142, 135, 134, 133, 126, 114, 98, 81, 66, 60, 50),
+                (171, 173, 171, 159, 145, 130, 115, 98, 82, 66, 58),
+            ),
+            # pxfonts
+            (
+                (13, 9, 69, 55, 40, 29, 23, 20, 21, 29, 39),
+                (94, 90, 82, 69, 58, 51, 47, 46, 50, 99, 84),
+                (130, 119, 114, 142, 141, 137, 131, 120, 105, 99, 84),
+                (155, 162, 165, 165, 161, 155, 145, 134, 119, 99, 84),
+            ),
+            (
+                (43, 26, 9, 43, 47, 48, 48, 48, 48, 47, 47),
+                (65, 67, 68, 69, 70, 70, 71, 72, 73, 80, 73),
+                (158, 141, 143, 146, 141, 132, 118, 101, 82, 80, 73),
+                (169, 175, 176, 170, 159, 146, 130, 113, 97, 80, 73),
+            ),
+        ),
+        (
+            # stix
+            (
+                (50, 9, 23, 25, 20, 14, 8, 3, 1, 7, 17),
+                (67, 65, 62, 57, 51, 45, 40, 34, 33, 94, 75),
+                (122, 119, 121, 139, 141, 136, 128, 116, 100, 94, 75),
+                (151, 155, 158, 157, 153, 148, 140, 130, 116, 94, 75),
+            ),
+            (
+                (37, 0, 20, 26, 29, 32, 36, 39, 43, 46, 48),
+                (51, 53, 54, 58, 61, 65, 68, 72, 97, 76, 64),
+                (154, 151, 147, 140, 131, 121, 107, 90, 97, 76, 64),
+                (162, 161, 159, 154, 147, 139, 128, 114, 97, 76, 64),
+            ),
+            # libertinust1math
+            (
+                (30, 3, 0, 21, 17, 12, 8, 4, 4, 9, 18),
+                (58, 58, 55, 51, 46, 42, 37, 33, 32, 86, 71),
+                (102, 99, 102, 115, 115, 112, 106, 97, 84, 86, 71),
+                (130, 135, 138, 138, 136, 132, 126, 117, 105, 86, 71),
+            ),
+            (
+                (29, 2, 2, 30, 31, 32, 33, 34, 35, 37, 37),
+                (53, 54, 55, 55, 57, 58, 59, 60, 62, 60, 51),
+                (131, 125, 123, 124, 121, 110, 96, 80, 64, 60, 51),
+                (155, 157, 155, 148, 136, 123, 109, 94, 78, 60, 51),
+            ),
+        ),
+        (
+            # cmbright
+            (
+                (0, 2, 3, 6, 9, 13, 16, 19, 23, 26, 27),
+                (25, 26, 28, 31, 34, 38, 41, 44, 46, 65, 60),
+                (135, 129, 123, 111, 100, 88, 76, 65, 53, 65, 60),
+                (159, 153, 147, 136, 124, 112, 101, 89, 77, 65, 60),
+            ),
+            (
+                (37, 35, 33, 28, 25, 20, 16, 11, 8, 3, 1),
+                (61, 60, 58, 53, 49, 44, 41, 36, 32, 59, 35),
+                (160, 156, 153, 147, 137, 125, 109, 89, 60, 59, 35),
+                (182, 181, 178, 171, 162, 150, 135, 116, 93, 59, 35),
+            ),
+            # mathpazo
+            (
+                (12, 9, 70, 54, 40, 29, 22, 20, 21, 29, 39),
+                (94, 89, 82, 69, 58, 51, 46, 45, 50, 99, 84),
+                (130, 119, 114, 142, 141, 137, 130, 120, 105, 99, 84),
+                (155, 161, 165, 165, 161, 154, 146, 134, 118, 99, 84),
+            ),
+            (
+                (44, 29, 13, 40, 38, 37, 35, 33, 32, 33, 37),
+                (64, 66, 66, 66, 64, 63, 61, 59, 60, 80, 66),
+                (154, 146, 145, 140, 133, 125, 116, 104, 86, 80, 66),
+                (171, 170, 166, 157, 148, 138, 128, 116, 101, 80, 66),
+            ),
+        ),
+        # Wide sans-serif (Arev). The right stroke extends beyond
+        # the normal 18-unit square, especially near the top.
+        (
+            (
+                (3, 1, 25, 36, 42, 45, 48, 52, 55, 59, 62),
+                (48, 56, 62, 68, 72, 75, 79, 82, 87, 109, 104),
+                (170, 164, 158, 147, 136, 124, 113, 101, 91, 109, 104),
+                (199, 196, 190, 178, 167, 155, 144, 132, 121, 109, 104),
+            ),
+            (
+                (4, 2, 25, 39, 44, 46, 47, 47, 47, 47, 47),
+                (48, 58, 64, 70, 73, 76, 76, 76, 111, 91, 81),
+                (173, 171, 168, 160, 149, 135, 116, 97, 111, 91, 81),
+                (201, 199, 197, 190, 179, 167, 151, 132, 111, 91, 81),
+            ),
+        ),
+    )
+    heights = np.arange(18)
+
+    def profile(shape, width):
+        x = np.arange(width)
+
+        def stroke(left, right):
+            return np.clip(np.minimum(right, x + 1) - np.maximum(left, x), 0, 1)
+
+        edges = [np.interp(heights, rows, col)[:, None] / 10 for col in shape]
+        ink = np.minimum(1, stroke(*edges[:2]) + stroke(*edges[2:]))
+        # Approximate horizontal and vertical sampling blur.
+        for _ in range(2):
+            padded = np.pad(ink, ((1, 1), (0, 0)))
+            ink = (.6 * ink + .2 * (padded[2:] + padded[:-2])).T
+        return ink / np.linalg.norm(ink)
+
+    return tuple(np.stack([profile(shape, width) for shape in group])
+                 for group, width in zip(shapes, (18, 18, 18, 22), strict=True))
+
+
+def italic_scores(image, x, y, width, templates):
+    """Compare both strokes and the tip, allowing a three-pixel registration error."""
+    scores = np.zeros(len(templates))
+    rows, cols = templates.shape[1:]
+    for ratio in (.82, .87, .92):
+        scale = width * ratio / 18
+        crop = image.transform((cols + 6, rows + 6), Image.Transform.AFFINE,
+                               (scale, 0, x - 3 * scale, 0, scale, y - 3 * scale),
+                               resample=Image.Resampling.BILINEAR, fillcolor=255)
+        ink = 1 - np.asarray(crop) / 255.
+        patches = np.lib.stride_tricks.sliding_window_view(ink, (rows, cols))
+        norms = np.linalg.norm(patches, axis=(-2, -1))
+        similarity = np.einsum("xyij,kij->xyk", patches, templates) / np.maximum(norms[..., None], 1e-6)
+        scores = np.maximum(scores, similarity.max(axis=(0, 1)))
+    # Compare the two letter identities across typefaces. Two fonts
+    # agreeing on a letter must not count as competing hypotheses.
+    return scores.reshape(-1, 2).max(axis=0)
+
+
+def classify_italic(scores):
+    peak = scores.max()
+    gap = abs(scores[0] - scores[1])
+    if peak < .94:
+        return None
+    if gap < .010:
+        return ItalicMatch(None)
+    letter = "v" if scores[0] > scores[1] else r"\nu"
+    return ItalicMatch(letter, strong=bool(peak >= .95 and gap >= .025))
+
+
+def scanned_equals(ink, em):
+    """Return the bounds of a single isolated pair of horizontal bars."""
+    relations = []
+    for left, end in ink_bands(ink.any(axis=0), 1):
+        width = end - left
+        if not max(14, .46 * em) <= width <= .8 * em:
+            continue
+        part = ink[:, left:end]
+        bars = ink_bands(part.any(axis=1), 1)
+        if len(bars) == 2 and all(b - a <= .21 * width and part[a:b].any(axis=0).mean() > .86
+                                  for a, b in bars):
+            relations.append((end, width, bars[0][0], bars[1][1]))
+    return relations[0] if len(relations) == 1 else None
+
+
+def leading_italic_shape(image, ink, em, value):
+    """Locate one scripted v/nu immediately after a printed equals sign or atop a fraction."""
+    if not leading_italic(value):
+        return None
+    relation = scanned_equals(ink, em)
+    if relation is None:
+        return None
+    end, width, upper, lower = relation
+    start = end + 2
+    # Horizontal bar spacing relative to its length is a useful proxy
+    # for x-height. Allow neighbouring sizes to compete at the boundary.
+    aspect = (lower - upper) / width
+    center = (upper + lower) / 2
+    # The first part of a scripted letter excludes its trailing index.
+    # A cropped capital V can look exactly like a short sans-serif v.
+    # Check the full-height stroke before considering any local patch.
+    rhs = ink[:, start:]
+    numerator_top = None
+    if leading_fraction(value):
+        bars = np.flatnonzero(rhs.sum(axis=1) > .65 * rhs.shape[1])
+        if not len(bars):
+            return None
+        rhs = rhs[:bars[0]]
+        rows = np.flatnonzero(rhs.any(axis=1))
+        if not len(rows):
+            return None
+        numerator_top = int(rows[0])
+    capital = leading_italic(value) == "V"
+    if capital and not short_initial_stroke(rhs, width):
+        return None
+    candidates = []
+    ranges = ((.44, .62, 1.), (.39, .53, .91), (.27, .44, .81))
+    for (low, high, scale), templates in zip(ranges, italic_profiles()[:-1], strict=True):
+        if low <= aspect <= high:
+            scores = score_leading_italic(image, start, center, width * scale, numerator_top, len(rhs), templates)
+            if scores is not None:
+                candidates.append(scores)
+    # Compare identities within the best-fitting size. A nu in one
+    # typeface can resemble a smaller v in a different typeface.
+    match = classify_italic(max(candidates, key=np.max)) if candidates else None
+    if capital and not match:
+        # Only retry for a physically short capital with no regular fit.
+        # The broader window also captures more of the neighbouring script.
+        if .39 <= aspect <= .53:
+            scores = score_leading_italic(image, start, center, width * .94, numerator_top, len(rhs),
+                                          italic_profiles()[-1])
+            if scores is not None and max(scores) >= .97 and abs(scores[0] - scores[1]) >= .04:
+                return classify_italic(scores)
+        # The observed height contradicts V but does not distinguish v
+        # from nu on its own. Keep the preview rather than guessing.
+        return ItalicMatch(None)
+    return match
+
+
+def short_initial_stroke(rhs, width):
+    cols = np.flatnonzero(rhs.any(axis=0))
+    if not len(cols):
+        return False
+    body = rhs[:, cols[0]:cols[0] + round(.44 * width)]
+    spans = ink_bands(body.any(axis=1), 1)
+    return len(spans) == 1 and .55 * width <= spans[0][1] - spans[0][0] < width
+
+
+def score_leading_italic(image, start, center, width, numerator_top, bottom, templates):
+    if numerator_top is None:
+        top, height = round(center - .44 * width), round(.92 * width)
+    else:
+        top, height = numerator_top, round(.87 * width)
+    if top < 0 or top + height > bottom:
+        return None
+    band = np.asarray(image)[top:top + height, start:]
+    cols = np.flatnonzero((band < 165).any(axis=0))
+    if not len(cols) or cols[0] + .6 * width > band.shape[1]:
+        return None
+    return italic_scores(image, start + cols[0], top, width, templates)
+
+
+def operand_patch(image, left, right):
+    if right <= left:
+        return None
+    body = trim_ink(image.crop((left, 0, right, image.height)))
+    if min(body.size) < 6 or body.width > 3 * body.height:
+        return None
+    ink = 1. - np.asarray(body.resize((20, 20), Image.Resampling.BILINEAR), dtype=np.float32) / 255
+    return body.size, ink / max(np.linalg.norm(ink), 1e-6)
+
+
+def same_operand(a, b, minimum):
+    return (a is not None and b is not None
+            and all(abs(x - y) <= 2 for x, y in zip(a[0], b[0]))
+            and float(np.sum(a[1] * b[1])) >= minimum)
+
+
+class PageScanVotes:
+    """Corroborate an existing reading with a distinct, already accepted display."""
+
+    def __init__(self):
+        self.anchors = {}
+        self.pending = []
+
+    def observe(self, item, image, ink, em, shape, reads, output):
+        if len(self.anchors) + len(self.pending) >= 64:
+            return
+        relation = scanned_equals(ink, em)
+        if not relation:
+            return
+        end, width, _, _ = relation
+        # A key removes just the disputed glyph. Every other token, including
+        # indices and exponents, must already occur in this crop's own decode.
+        if output:
+            if not valid_latex(output) or leading_italic(output) != shape.letter:
+                return
+        else:
+            local = [v for v, c in reads if c <= .02 and leading_italic(v) and not leading_fraction(v)]
+            votes = Counter(replace_leading_italic(v, shape.letter) for v in local)
+            candidates = {v for v in votes if valid_latex(v) and len(ambiguous_letters(v)) == 1}
+            # A weak profile still needs a local reading of the letter.
+            # If that reading disagrees on the left, require two separate
+            # local votes for the rest and an exact match of the entire RHS.
+            right = {v.partition("=")[2] for v in local}
+            eligible = {v for v in candidates if shape.strong or v in local
+                        or (votes[v] >= 2 and v.partition("=")[2] in right)}
+            if len(candidates) < 2 or not eligible:
+                return
+        lhs = operand_patch(image, 0, end - width)
+        runs = ink_bands(ink[:, end:].any(axis=0), .18 * width)
+        tail = operand_patch(image, end + runs[-1][0], end + runs[-1][1]) if runs else None
+        if output:
+            key = replace_leading_italic(output)
+            # Two competing anchors make the reference ambiguous.
+            self.anchors[key] = None if key in self.anchors else (shape.letter, lhs, tail)
+        else:
+            self.pending.append((item, candidates, eligible, shape.letter, lhs, tail))
+
+    def restore(self, display, stats):
+        # Never propagate a rescued reading to a third equation. Resolve only
+        # after collecting all independent anchors, regardless of page order.
+        for item, candidates, eligible, letter, lhs, tail in self.pending:
+            if item["id"] in display:
+                continue
+            lhs_only = len({v.partition("=")[2] for v in candidates}) == 1
+            tail_only = len({re.sub(r"(?<=[+-])(?:[a-zA-Z]|\\[a-zA-Z]+)$", "", v)
+                             for v in candidates}) == 1
+            matches = []
+            for value in eligible:
+                anchor = self.anchors.get(replace_leading_italic(value))
+                if not anchor or anchor[0] == letter:
+                    continue
+                if ((lhs_only and same_operand(lhs, anchor[1], .95)) or
+                        (tail_only and same_operand(tail, anchor[2], .98))):
+                    matches.append(value)
+            if len(matches) == 1:
+                display[item["id"]] = [{"latex": matches[0], "number": item["numbers"][0]["value"]}]
+                stats["display_image"] += 1
+                stats["page_confirmed"] += 1
+
+
+def best_scan(choices):
+    choices = list(choices)
+    # Agreement across scales helps when one decode silently drops a script.
+    # Ignore redundant groups for voting only. Emit an original candidate.
+    def key(value):
+        return re.sub(r"[{} ]|\\,", "", value.replace(r"\overline", r"\bar"))
+    votes = Counter(key(value) for value, _ in choices)
+    return min(choices, key=lambda entry: entry[1] - .012 * votes[key(entry[0])],
+               default=(None, math.inf))[0]
 
 
 def valid_latex(latex):
     if not latex or "$" in latex or re.search(r"(\\qquad\s*){4,}", latex):
         return False
+    if not latex.isascii() and any(ch in ACCENTS or ch in BRACE_PARTS or unicodedata.category(ch) == "Co"
+                                   for ch in latex):
+        return False
     depth = 0
-    for token in re.finditer(r"\\[{}]|[{}]", latex):
+    # A row terminator followed immediately by a grouped cell is not \{.
+    for token in re.finditer(r"\\\\|\\[{}]|[{}]", latex):
         if token.group() == "{":
             depth += 1
         elif token.group() == "}":
@@ -337,6 +1299,31 @@ def valid_latex(latex):
             if depth < 0:
                 return False
     return depth == 0
+
+
+BRACE_PARTS = {"\uf8f1", "\uf8f2", "\uf8f3", "\uf8f4", "⎧", "⎨", "⎩", "⎪"}
+
+
+def case_brace(glyphs):
+    """Identify an unmatched tall left brace, fixed-size or built from pieces."""
+    pieces = [g for g in glyphs if g.font.startswith(("CMEX", "txex")) and g.char in BRACE_PARTS]
+    if len(pieces) >= 2 and max(g.x for g in pieces) - min(g.x for g in pieces) < 1:
+        return replace(pieces[0], char="{", rect=union(pieces))
+    braces = [g for g in glyphs if g.char in "{}" and g.font.startswith(("CMEX", "txex"))
+              and g.rect[3] - g.rect[1] >= 1.75 * g.size]
+    return braces[0] if len(braces) == 1 and braces[0].char == "{" else None
+
+
+def unsupported_math_glyph(glyph):
+    # A comma in the TX complementary symbol font can be a relation (≠).
+    # Other fonts can expose delimiter pieces as private-use code points.
+    # Remaining bracket fragments indicate incomplete runs. CMEX case
+    # braces have their own reconstruction path after row separation.
+    if glyph.char in BRACE_PARTS and glyph.font.startswith(("CMEX", "txex")):
+        return False
+    return ((glyph.font == "txsyc" and glyph.char == ",") or
+            "\uf8eb" <= glyph.char <= "\uf8f0" or "\uf8f6" <= glyph.char <= "\uf8fb" or
+            (unicodedata.category(glyph.char) == "Co" and not glyph.font.startswith("CMEX")))
 
 
 def glyph_token(glyph):
@@ -349,20 +1336,20 @@ def glyph_token(glyph):
         # Computer Modern large operators have a different encoding from prose.
         if char in "PX∑":
             return r"\sum "
-        if char in "Y∏":
+        if char in "QY∏":
             return r"\prod "
-        if char in "Z∫":
+        if char in "RZ∫":
             return r"\int "
         if ord(char) >= 0xe000:
             return ""
-    if font.startswith("MSBM") and char.isascii() and char.isupper():
+    if (font.startswith("MSBM") or font == "txsyb") and char.isascii() and char.isupper():
         return r"\mathbb{" + char + "}"
-    if font.startswith("CMSY") and char.isascii() and char.isupper():
+    if (font.startswith("CMSY") or font == "txsy") and char.isascii() and char.isupper():
         return r"\mathcal{" + char + "}"
     if char in "οΟ":
         return "o" if char == "ο" else "O"
     value = SYMBOLS.get(char, char)
-    if font.startswith(("CMBX", "CMMIB")) and char.isalpha():
+    if (font.startswith(("CMBX", "CMMIB")) or font in ("rtxb", "NimbusRomNo9L-Medi")) and char.isalpha():
         return (r"\boldsymbol{" if not char.isascii() else r"\mathbf{") + value.strip() + "}"
     return value
 
@@ -373,7 +1360,24 @@ def operator_glyphs(glyphs):
     index = 0
     while index < len(glyphs):
         g = glyphs[index]
-        match = OPERATOR_WORD.match(source, index) if g.font.startswith(("CMR", "Nimbus", "LMRoman")) else None
+        match = OPERATOR_WORD.match(source, index) if g.font.startswith(("CMR", "Nimbus", "LMRoman", "CMTT")) else None
+        if g.font in ("URWPalladioL-Roma", "Palatino-Roman"):
+            # These upright faces also carry the surrounding prose. Recognize
+            # an isolated operator, never a substring such as "cos" in "cost".
+            match = OPERATOR_WORD.match(source, index)
+            if match and any(0 <= i < len(glyphs) and glyphs[i].font == g.font
+                             and glyphs[i].char.isalpha() and abs(glyphs[i].base - g.base) < .8
+                             for i in (index - 1, match.end())):
+                match = None
+        if g.font.startswith("CMMI"):
+            candidate = OPERATOR_WORD.match(source, index)
+            if (candidate and source[candidate.end():candidate.end() + 1] == "("
+                    and (index == 0 or not source[index - 1].isalpha())):
+                match = candidate
+        if source.startswith("and", index) and g.font.startswith("Nimbus") and (
+                index == 0 or glyphs[index - 1].font != g.font) and (
+                index + 3 == len(glyphs) or glyphs[index + 3].font != g.font):
+            match = re.compile("and").match(source, index)
         if source.startswith("\u0338=", index):
             values.append(replace(g, latex=r"\ne "))
             index += 2
@@ -474,10 +1478,19 @@ def consume_radical_rules(glyphs, rules):
                     and y + .5 < glyph_center(g)[1] < radical.rect[3] + radical.size * .55]
         if contents:
             size = max(g.size for g in contents)
+            # A tall radical can enclose a full fraction. Resolve the interior
+            # before replacing its glyphs, leaving neighboring rules available.
+            inner = [rule for rule in rules if left - .5 <= rule[0] and rule[1] <= right + .5
+                     and y + 1 < rule[2] < radical.rect[3]]
+            original = contents
+            if inner:
+                contents, _ = vector_fractions(contents, inner, size)
+                for rule in inner:
+                    rules.remove(rule)
             atom = geometry_atom(radical, [radical] + contents, radical.x, row_baseline(contents, size),
                                  size, r"\sqrt{" + inline_latex(contents) + "}")
             glyphs[index] = atom
-            glyphs = [g for g in glyphs if g not in contents]
+            glyphs = [g for g in glyphs if g not in original]
             rules.remove((left, right, y))
     return glyphs
 
@@ -490,7 +1503,7 @@ def glyph_center(glyph):
 def operator_limits(glyphs):
     """Attach limits to the ink rectangle even when PDF text order interleaves them."""
     glyphs = list(glyphs)
-    large = [g for g in glyphs if g.font.startswith("CMEX") and g.char in "X∑Y∏Z∫"
+    large = [g for g in glyphs if g.font.startswith(("CMEX", "TeX-mathx", "txex")) and g.char in "X∑Y∏Z∫"
              and g.rect[3] - g.rect[1] >= g.size * 1.1]
     for operator in large:
         x0, y0, x1, y1 = operator.rect
@@ -502,6 +1515,11 @@ def operator_limits(glyphs):
                 if g.size > .86 * operator.size or g.char in ACCENTS or g.font.startswith("CMEX"):
                     continue
                 x, y = glyph_center(g)
+                # Adjacent sums can have limits separated by less than one word
+                # space. A limit belongs to the nearest operator on this row.
+                if any(abs(glyph_center(other)[1] - center_y) < operator.size * .4
+                       and abs(glyph_center(other)[0] - x) < abs(center_x - x) for other in large):
+                    continue
                 dy = y0 - y if upper else y - y1
                 if -0.65 <= dy <= operator.size * .95 and abs(x - center_x) <= operator.size * 3:
                     candidates.append(g)
@@ -550,6 +1568,33 @@ def fraction_row(indices, glyphs, y, above):
     return [i for i in indices if abs(baseline(glyphs[i]) - baseline(anchor)) < size * .76]
 
 
+def consume_overlines(glyphs, rules):
+    """Distinguish a short accent drawn just above a letter from a fraction."""
+    glyphs = list(glyphs)
+    for rule in rules[:]:
+        left, right, y = rule
+        width = right - left
+        inside = [g for g in glyphs if left <= glyph_center(g)[0] <= right]
+        letters = [g for g in inside if g.char.isalpha() and g.latex is None
+                   and .2 * g.size <= width <= 1.1 * g.size
+                   and .50 * g.size < g.base - y < 1.05 * g.size
+                   and 0 < g.rect[1] - y < .28 * g.size
+                   and abs(glyph_center(g)[0] - (left + right) / 2) < .16 * g.size]
+        if len(letters) != 1:
+            continue
+        letter = letters[0]
+        # The numerator above the main fraction bar cannot belong to an
+        # accent inside its denominator.
+        ceiling = max((level for a, b, level in rules if level < y and a <= left and right <= b),
+                      default=-math.inf)
+        if any(max(ceiling, y - 1.15 * letter.size) < glyph_center(g)[1] <= y for g in inside):
+            continue
+        index = glyphs.index(letter)
+        glyphs[index] = replace(letter, latex=r"\bar{" + glyph_token(letter).strip() + "}")
+        rules.remove(rule)
+    return glyphs
+
+
 def vector_fractions(glyphs, rules, nominal):
     """Reduce fraction rules inside-out before separating the display baselines."""
     glyphs = list(glyphs)
@@ -559,8 +1604,8 @@ def vector_fractions(glyphs, rules, nominal):
         above, below = [], []
         neighbors = [other_y for a, b, other_y in active if abs(other_y - y) > .9
                      and min(b, right) - max(a, left) > .72 * min(b - a, right - left)]
-        ceiling = max((level for level in neighbors if level < y), default=y - nominal * 1.65)
-        floor = min((level for level in neighbors if level > y), default=y + nominal * 1.65)
+        ceiling = max((level for level in neighbors if level < y), default=-math.inf)
+        floor = min((level for level in neighbors if level > y), default=math.inf)
         for index, g in enumerate(glyphs):
             x, mid = glyph_center(g)
             if not left - .55 <= x <= right + .55:
@@ -572,7 +1617,10 @@ def vector_fractions(glyphs, rules, nominal):
             distance = y - mid
             if g.latex is not None:
                 distance = y - g.base
-            if abs(distance) < .75 or abs(distance) > nominal * 1.65 or not ceiling < y - distance < floor:
+            # A lower limit or a norm index extends beyond the baseline of
+            # its denominator. Let fraction_row check it against that row.
+            reach = 2.05 if g.size < nominal * .87 else 1.65
+            if abs(distance) < .75 or abs(distance) > nominal * reach or not ceiling < y - distance < floor:
                 continue
             (above if distance > 0 else below).append(index)
         above = fraction_row(above, glyphs, y, above=True)
@@ -589,7 +1637,10 @@ def vector_fractions(glyphs, rules, nominal):
         if any(abs((union(items)[0] + union(items)[2]) / 2 - center) > max(1.5, width * .27)
                for items in (numerator, denominator)):
             continue
-        size = nominal
+        # A fraction typeset in scriptscript glyphs may itself be an
+        # exponent. Keep its smaller scale unless it shares the row axis.
+        member_size = max(g.size for g in numerator + denominator)
+        size = member_size / .7 if member_size < nominal * .6 else nominal
         local = [g for g in glyphs if (g.rect[2] < left + .4 or g.rect[0] > right - .4)
                  and abs(g.base - (y + g.size * .25)) < 1.05 and abs(g.x - center) < width / 2 + 14
                  and not g.font.startswith("CMEX")]
@@ -605,6 +1656,126 @@ def vector_fractions(glyphs, rules, nominal):
     return glyphs, count
 
 
+def join_extensible_bars(glyphs):
+    joined = []
+    for g in glyphs:
+        if joined and g.char in "∥|" and (g.font.startswith("CMEX") or g.font == "txex"):
+            prev = joined[-1]
+            if (prev.char == g.char and prev.font == g.font and abs(prev.x - g.x) < .5
+                    and abs(prev.rect[3] - g.rect[1]) < 1):
+                joined[-1] = replace(prev, rect=union([prev, g]))
+                continue
+        joined.append(g)
+    return [replace(g, base=glyph_center(g)[1] + .25 * g.size)
+            if g.font == "txex" and g.char in "∥∑∏∫" else g for g in joined]
+
+
+def join_extensible_delimiters(glyphs):
+    """Recover matched parentheses and brackets. Leave broken runs unresolved."""
+    pieces = {"\uf8eb": ("\uf8ec", "\uf8ed", "("), "\uf8f6": ("\uf8f7", "\uf8f8", ")"),
+              "\uf8ee": ("\uf8ef", "\uf8f0", "["), "\uf8f9": ("\uf8fa", "\uf8fb", "]")}
+    result, openings = [], []
+    i = 0
+    while i < len(glyphs):
+        first = glyphs[i]
+        if not first.font.startswith(("txex", "CMEX")) or first.char not in pieces:
+            result.append(first)
+            i += 1
+            continue
+        extension, end, token = pieces[first.char]
+        j = i + 1
+        while j < len(glyphs) and glyphs[j].char == extension:
+            j += 1
+        if j == len(glyphs) or glyphs[j].char != end:
+            return glyphs
+        group = glyphs[i:j + 1]
+        if any(g.font != first.font or abs(g.x - first.x) > .5 or
+               g.rect[1] <= prev.rect[1] or abs(g.rect[1] - prev.rect[3]) > first.size * .2
+               for prev, g in zip(group, group[1:])):
+            return glyphs
+        left, top, right, bottom = union(group)
+        if token in "([":
+            openings.append((right, top, bottom, token))
+        else:
+            if not openings:
+                return glyphs
+            edge, y0, y1, opening = openings.pop()
+            if (opening + token not in ("()", "[]") or left <= edge or
+                    max(abs(top - y0), abs(bottom - y1)) > first.size * .25):
+                return glyphs
+        result.append(replace(first, char=token, rect=(left, top, right, bottom),
+                              base=(top + bottom) / 2 + first.size * .25))
+        i = j + 1
+    return glyphs if openings else result
+
+
+def matrix_latex(body, size, environment, *, allow_binomial=False):
+    """Require repeated full-size baselines, column gaps and aligned centers."""
+    levels = []
+    for g in body:
+        if g.size >= .86 * size and all(abs(g.base - level) > .22 * size for level in levels):
+            levels.append(g.base)
+    levels.sort()
+    if len(levels) < 2 or any(not .86 * size <= b - a <= 2 * size for a, b in zip(levels, levels[1:])):
+        return None
+    rows = [[] for _ in levels]
+    for g in body:
+        index = min(range(len(levels)), key=lambda i: abs(g.base - levels[i]))
+        row = rows[index]
+        if not row or g.rect[0] - row[-1][-1].rect[2] > .58 * size:
+            row.append([])
+        row[-1].append(g)
+    columns = len(rows[0])
+    if allow_binomial and environment == "pmatrix" and len(rows) == 2 and all(len(row) == 1 for row in rows):
+        upper, lower = (row[0] for row in rows)
+        left, right = (union(row) for row in (upper, lower))
+        if abs((left[0] + left[2]) - (right[0] + right[2])) < size * .65:
+            return r"\binom{" + inline_latex(upper) + "}{" + inline_latex(lower) + "}"
+    if columns < 2 or any(len(row) != columns for row in rows):
+        return None
+    for column in zip(*rows):
+        centers = [(bounds[0] + bounds[2]) / 2 for bounds in map(union, column)]
+        if max(centers) - min(centers) > .36 * size:
+            return None
+    content = r" \\ ".join(" & ".join(inline_latex(cell) for cell in row) for row in rows)
+    return r"\begin{" + environment + "}" + content + r"\end{" + environment + "}"
+
+
+def enclosed_arrays(glyphs):
+    """Reduce tall matched enclosures only after their fractions are resolved."""
+    result, starts = [], []
+    for g in glyphs:
+        if g.char in "()[]" and g.rect[3] - g.rect[1] >= 1.75 * g.size:
+            if g.char in "([":
+                starts.append(len(result))
+            elif starts:
+                start = starts.pop()
+                first = result[start]
+                kind = {"()": "pmatrix", "[]": "bmatrix"}.get(first.char + g.char)
+                body = result[start + 1:]
+                if (kind and body and abs(first.rect[1] - g.rect[1]) < .25 * g.size
+                        and abs(first.rect[3] - g.rect[3]) < .25 * g.size and first.x < g.x):
+                    # A two-entry column can also be a vector. Only prefer
+                    # a binomial in a sum/product or integral, after fractions.
+                    coefficient = any(glyph_token(v).startswith((r"\sum", r"\prod", r"\int"))
+                                      and abs(glyph_center(v)[1] - glyph_center(first)[1]) < g.size
+                                      for v in result[:start])
+                    latex = matrix_latex(body, g.size, kind, allow_binomial=coefficient)
+                    if latex is None:
+                        # Reconstruct the scalable TX and CMEX delimiters
+                        # around an atom. Preserve other fonts' existing TeX.
+                        if (len(body) != 1 or not body[0].latex or
+                                not first.font.startswith(("txex", "CMEX"))):
+                            result.append(g)
+                            continue
+                        latex = r"\left" + first.char + body[0].latex + r"\right" + g.char
+                    result[start:] = [geometry_atom(first, [first, *body, g], first.x,
+                                                    glyph_center(g)[1] + .25 * g.size, g.size, latex)]
+                    continue
+        result.append(g)
+    return result
+
+
 def display_atoms(page, region, glyphs):
     if not glyphs:
         return glyphs, 0
@@ -612,9 +1783,12 @@ def display_atoms(page, region, glyphs):
     rules = [rule for rule in page.horizontal_rules if x - 1 <= rule[0] < rule[1] <= x + w + 1
              and y <= rule[2] <= y + h]
     nominal = max(g.size for g in glyphs)
+    glyphs = join_extensible_bars(glyphs)
     glyphs = consume_radical_rules(glyphs, rules)
-    glyphs = operator_limits(glyphs)
-    return vector_fractions(glyphs, rules, nominal)
+    glyphs = consume_overlines(glyphs, rules)
+    glyphs = operator_limits(binomial_atoms(glyphs))
+    glyphs, count = vector_fractions(glyphs, rules, nominal)
+    return enclosed_arrays(glyphs), count
 
 
 def stacked_fractions(glyphs, image, region, nominal, baseline, render=glyph_latex):
@@ -723,17 +1897,23 @@ def numbers_in(glyphs, numbers):
     return found
 
 
-def display_rows(glyphs):
+def display_rows(glyphs, label_baselines=()):
     if not glyphs:
         return []
     # A display row is anchored by several full-size glyphs. Smaller scripts
     # and the high origins of large operators may lie outside those baselines.
     nominal = max(g.size for g in glyphs)
+    brace = case_brace(glyphs)
+    # The LHS of a cases environment is vertically centered. It must not
+    # outvote either branch when choosing the full-size baselines.
     dominant = Counter(round(g.base, 1) for g in glyphs if g.size >= nominal * .87
-                       and not g.font.startswith("CMEX") and g.char not in ACCENTS)
+                       and not g.font.startswith("CMEX") and g.char not in ACCENTS
+                       and not (brace and g.x <= brace.x + 1 and brace.rect[1] <= g.base <= brace.rect[3]))
     baselines = []
     for baseline, count in dominant.most_common():
-        if count < 3:
+        # After fraction reconstruction a whole step can consist of
+        # just "=" and a fraction. Require a printed number at that level.
+        if count < 3 and not any(abs(baseline - y) <= nominal * .32 for y in label_baselines):
             continue
         if all(abs(baseline - existing) >= max(8, nominal * 1.08) for existing in baselines):
             baselines.append(baseline)
@@ -783,20 +1963,29 @@ def raster_brace(rows, image, region):
 
 
 def piecewise(rows, image, region):
-    brace_pieces = {"\uf8f1", "\uf8f2", "\uf8f3", "\uf8f4"}
-    brace_rows = [i for i, row in enumerate(rows) if any(g.font.startswith("CMEX") and g.char in brace_pieces for g in row)]
-    if len(brace_rows) >= 2:
-        left = min(g.x for i in brace_rows for g in rows[i] if g.font.startswith("CMEX") and g.char in brace_pieces)
-        first, last = brace_rows[0], brace_rows[-1]
+    brace = case_brace([g for row in rows for g in row])
+    if brace:
+        left = brace.x
+        levels = [i for i, row in enumerate(rows) if any(
+            g.x > left + 3 and g.size >= .86 * brace.size and brace.rect[1] <= g.base <= brace.rect[3] for g in row)]
+        if len(levels) < 2:
+            return None
+        first, last = levels[0], levels[-1]
     else:
         left = raster_brace(rows, image, region)
         if left is None:
             return None
         first, last = len(rows) - 2, len(rows) - 1
     prefixes, branches = [], []
+    suffix = ""
+    right = max(g.x for row in rows[first:last + 1] for g in row)
     for row in rows[first:last + 1]:
         before = [g for g in row if g.x < left - 1]
         after = [g for g in row if g.x > left + 3]
+        if (brace and after and after[-1].char in ".," and after[-1].x == right
+                and abs(after[-1].base - glyph_center(brace)[1] - .25 * brace.size) < .3 * brace.size
+                and after[-1].x - max((g.rect[2] for g in after[:-1]), default=right) > brace.size * .5):
+            suffix = after.pop().char
         if before:
             prefixes.append(inline_latex(before))
         if after:
@@ -817,7 +2006,7 @@ def piecewise(rows, image, region):
                   for row in branches]
     else:
         values = [inline_latex(row) for row in branches]
-    latex = head + r"\begin{cases}" + r" \\ ".join(values) + r"\end{cases}"
+    latex = head + r"\begin{cases}" + r" \\ ".join(values) + r"\end{cases}" + suffix
     remaining = rows[last + 1:]
     if remaining:
         latex += r" \\ " + r" \\ ".join(glyph_latex(row) for row in remaining)
@@ -825,7 +2014,7 @@ def piecewise(rows, image, region):
 
 
 def case_condition(glyphs):
-    for word in ("otherwise", "if", "when"):
+    for word in ("otherwise", "if", "when", "where"):
         prefix = glyphs[:len(word)]
         if "".join(g.char for g in prefix) == word and all(not g.math for g in prefix):
             return r"\text{" + word + " }" + inline_latex(glyphs[len(word):])
@@ -858,9 +2047,15 @@ def inline_spans(glyphs):
                             and sum(g.char.isdecimal() for g in current) >= 2)
         if current and (any(g.seed for g in current) or numeric_relation):
             while current and current[-1].char in ".,;:!?":
+                # Keep a tightly attached factorial, but leave sentence
+                # punctuation in the surrounding source text.
+                if (len(current) > 1 and current[-1].char == "!" and current[-1].font.startswith("CMR")
+                        and (current[-2].char.isalnum() or current[-2].char in ")]!")
+                        and current[-1].x - current[-2].rect[2] < current[-1].size * .22):
+                    break
                 current.pop()
                 positions.pop()
-            if current:
+            if current and not (len(current) == 1 and current[0].char in "•†‡"):
                 spans.append((positions[0], positions[-1] + 1, tuple(current)))
         current.clear()
         positions.clear()
@@ -872,10 +2067,16 @@ def inline_spans(glyphs):
             # PDFium inserts line breaks within stacked scripts as well.
             continue
         start = len(plain)
-        plain += glyph.char
+        plain += glyph.raw_char or glyph.char
         if glyph.char.isspace():
             continue
-        if (math_roles[position] or glyph.math or glyph.char == "µ" or (current and glyph.char == "\u0338")
+        if (math_roles[position] or glyph.math
+                or (current and glyph.char == "=" and position + 1 < len(glyphs)
+                    and any(math_roles[position + 1:position + 3]))
+                or (current and glyph.font.startswith("CMTT") and glyph.char.isalpha()
+                    and glyph.size < .87 * current[0].size and glyph.base > current[0].base + .7)
+                or (current and glyph.char == "_" and position + 1 < len(glyphs)
+                    and glyphs[position + 1] and glyphs[position + 1].math) or glyph.char == "µ" or (current and glyph.char == "\u0338")
                 or (current and glyph.char in OPERATORS | FORMULA_PUNCTUATION and not glyph.font)):
             # Upright CMR text may be the main paragraph font as well.
             if UPRIGHT_MATH_FONT.match(glyph.font) and glyph.char.isascii() and glyph.char.isalpha() and not math_roles[position]:
@@ -947,11 +2148,45 @@ def inline_radicals(glyphs, render):
     return result
 
 
+def align_script_slashes(glyphs, baseline, nominal):
+    """Keep a raised numerator on the same script as its solidus."""
+    for i, slash in enumerate(glyphs):
+        if (slash.char != "/" or not 0 < i < len(glyphs) - 1
+                or not inline_script(slash, nominal, baseline)):
+            continue
+        numerator, denominator = glyphs[i - 1], glyphs[i + 1]
+        if (max(numerator.size, denominator.size) >= .87 * slash.size
+                or not .12 * slash.size < slash.base - numerator.base < .55 * slash.size
+                or abs(denominator.base - slash.base) > .1 * slash.size):
+            continue
+        # TeX raises the whole numerator of a slanted fraction. Its first
+        # glyphs can touch the main baseline and detach from the subscript.
+        for j in range(i - 1, -1, -1):
+            g = glyphs[j]
+            if (abs(g.base - numerator.base) > .4 or abs(g.size - numerator.size) > .4
+                    or glyphs[j + 1].x - g.rect[2] > .5 * slash.size):
+                break
+            glyphs[j] = replace(g, base=slash.base)
+
+
 def inline_latex(glyphs):
     if not glyphs:
         return ""
     nominal = max(g.size for g in glyphs)
     baseline = row_baseline([g for g in glyphs if g.char != "√"] or glyphs, nominal)
+    # Accents can precede their base in the PDF content stream.
+    glyphs = list(glyphs)
+    align_script_slashes(glyphs, baseline, nominal)
+    for i in range(len(glyphs) - 2, -1, -1):
+        mark, base = glyphs[i:i + 2]
+        if (mark.char in ACCENTS and base.char.isalpha() and mark.base < base.base
+                and base.rect[0] - .5 <= glyph_center(mark)[0] <= base.rect[2] + .5):
+            # Bind an accent on a smaller index before collecting its siblings.
+            if base.size < nominal * .87 and mark.rect[1] < base.rect[1]:
+                latex = "\\" + ACCENTS[mark.char] + "{" + glyph_token(base).strip() + "}"
+                glyphs[i:i + 2] = [replace(base, latex=latex)]
+            else:
+                glyphs[i:i + 2] = base, mark
     glyphs = operator_glyphs(slash_fractions(inline_relations(glyphs), baseline, nominal, inline_latex))
     glyphs = inline_radicals(glyphs, inline_latex)
     atoms = []
@@ -960,12 +2195,34 @@ def inline_latex(glyphs):
         glyph = glyphs[i]
         if glyph.char in ACCENTS and atoms:
             atoms[-1] = "\\" + ACCENTS[glyph.char] + "{" + atoms[-1].strip() + "}"
+        elif glyph.char == "′" and glyph.raw_char == "1" and atoms:
+            atoms[-1] += "'"
         elif atoms and inline_script(glyph, nominal, baseline):
             scripts = {"^": [], "_": []}
-            while i < len(glyphs) and (side := inline_script(glyphs[i], nominal, baseline)):
+            parent = parent_side = None
+            while i < len(glyphs):
                 member = glyphs[i]
+                side = inline_script(member, nominal, baseline)
+                # An index can have its own upper and lower scripts. The
+                # innermost one can even cross the main baseline. Keep that
+                # smaller run with its parent for the recursive pass.
+                if (parent and member.size < parent.size * .87 and member.char not in ACCENTS and
+                        parent.x <= member.x <= scripts[parent_side][-1].rect[2] + parent.size * .55
+                        and abs(member.base - parent.base) <= parent.size * .75):
+                    side = parent_side
+                elif not side:
+                    break
+                else:
+                    if member.char == "′" and scripts["_"] and member.size < scripts["_"][-1].size * .87:
+                        side = "_"
+                    parent, parent_side = member, side
                 scripts[side].append(replace(member, char=SCRIPT_DIGITS[member.char], base=baseline)
                                      if member.char in SCRIPT_DIGITS else member)
+                i += 1
+            # A prime on a subscript can sit almost on the main baseline.
+            if (i < len(glyphs) and glyphs[i].char == "′" and scripts["_"]
+                    and glyphs[i].size < scripts["_"][-1].size * .87):
+                scripts["_"].append(glyphs[i])
                 i += 1
             for side, script in scripts.items():
                 if script:
@@ -996,6 +2253,30 @@ def inline_relations(glyphs):
     return [updates.get(i, g) for i, g in enumerate(glyphs) if i not in marks]
 
 
+def binomial_atoms(row):
+    # mathx uses a tall pair of parentheses for a two-level binomial.
+    result = []
+    for g in row:
+        if g.char == "˘" and g.font.startswith("TeX-mathx"):
+            start = next((i for i in reversed(range(len(result)))
+                          if result[i].font == g.font and result[i].char == "`"), None)
+            if start is not None:
+                opening = result[start]
+                middle = glyph_center(opening)[1]
+                inner = result[start + 1:]
+                top = [a for a in inner if glyph_center(a)[1] < middle]
+                bottom = [a for a in inner if glyph_center(a)[1] >= middle]
+                if (top and bottom and all(a.size < g.size * .87 for a in inner)
+                        and abs(g.base - opening.base) < 1
+                        and abs(glyph_center(top[0])[0] - glyph_center(bottom[0])[0]) < g.size):
+                    latex = r"\binom{" + inline_latex(top) + "}{" + inline_latex(bottom) + "}"
+                    result[start:] = [geometry_atom(opening, result[start:] + [g], opening.x,
+                                                    middle + g.size * .25, g.size, latex)]
+                    continue
+        result.append(g)
+    return result
+
+
 def render_inline(group, page):
     # A line break does not split a mathematical expression. Each row still
     # needs its own baseline when recovering scripts and horizontal fraction bars.
@@ -1011,6 +2292,15 @@ def render_inline(group, page):
                     and radical.x <= top.x <= bottom.rect[2]):
                 row[i:i + 2] = top, radical
         nominal = max(g.size for g in row)
+        row = join_extensible_bars(row)
+        if page is not None and (any(g.char == "√" for g in row)
+                                 or sum(g.size < nominal * .6 for g in row) >= 2):
+            left, top, right, bottom = union(row)
+            rules = [r for r in page.horizontal_rules if left - 2 < r[0] < r[1] < right + 2
+                     and top - 1 <= r[2] <= bottom + 1]
+            row = consume_radical_rules(row, rules)
+            row, _ = vector_fractions(row, rules, nominal)
+        row = binomial_atoms(row)
         baseline = row_baseline([g for g in row if g.char != "√"] or row, nominal)
         # Ignore shallow scripts with no plausible numerator and denominator.
         raised = any(g.base < baseline - nominal * .29 and g.char not in ACCENTS for g in row)
@@ -1044,7 +2334,12 @@ def inline_for(item, pages):
     glyph_pages = {}
     for region in item["regions"]:
         page = pages[region["page"]]
-        found = page.within(region["rect"], scripts=True)
+        # Cell bounds already include scripts. The extra paragraph margin
+        # otherwise captures superscripts and decimal points in adjacent rows.
+        found = page.within(region["rect"], scripts=not item.get("tableCell", False))
+        # PDFKit omits these display-only controls from paragraph text.
+        # Cropped paragraphs may contain only half of the delimiter pair.
+        found = [None if g and g.raw_char in ("\x12", "\x13", "\x14", "\x15") else g for g in found]
         glyphs += found + [None]
         glyph_pages.update((id(g), page) for g in found if g and g.math)
     source, spans = inline_spans(glyphs)
@@ -1067,6 +2362,8 @@ def inline_for(item, pages):
     replacements = []
     missing = Counter()
     for left, right, group, start, stop in runs:
+        if any(unsupported_math_glyph(g) for g in group):
+            continue
         matches = [alignment[i] for i in range(start, stop) if i in alignment]
         if not matches:
             continue
@@ -1157,14 +2454,15 @@ def detached_scripts(source, target, alignment, missing, offsets, text):
 def complete_pdf_formula(glyphs):
     # A relation in mapped math fonts can be reconstructed from the PDF. Keep
     # image recognition available for suspect mappings and incomplete geometry.
+    tx_math = any(g.font in ("txsy", "rtxmi", "txex") for g in glyphs)
     return any(g.char in "=≤≥≠≈<>" for g in glyphs) and all(
-        g.mapped and MATH_FONT.match(g.font) and (
+        g.mapped and (MATH_FONT.match(g.font) or (tx_math and g.font.startswith(("rtx", "tx", "NimbusRomNo9L")))) and (
             32 <= ord(g.char) < 127 or g.char in SYMBOLS or g.char in ACCENTS or g.char in SCRIPT_DIGITS
         ) for g in glyphs
     )
 
 
-def display_for(item, pages, recognizer, stats):
+def display_for(item, pages, recognizer, stats, votes=None):
     area = item["region"]
     page = pages[area["page"]]
     region = area["rect"]
@@ -1179,9 +2477,31 @@ def display_for(item, pages, recognizer, stats):
             width = min(w, 5 * len(number["value"]) + 10)
             mask.append((x + w - width, y, x + w, y + h))
     glyphs = [g for g in raw if g is not None and not g.char.isspace() and g not in used]
+    if item.get("scanned") and not glyphs and len(numbers) == 1:
+        tag = numbers[0]
+        em = image_scale(region) * min(24, max(6, tag["rect"][3]))
+        try:
+            image = page.image(region, mask)
+            if votes is None:
+                latex = recognizer.scanned(image, em)
+            else:
+                latex = recognizer.scanned(image, em, observe=lambda *args: votes.observe(item, *args))
+        except ValueError:
+            return []
+        if not latex or not valid_latex(latex):
+            return []
+        stats["display_image"] += 1
+        return [{"latex": latex, "number": tag["value"]}]
+    if any(g.char in "\uf8eb\uf8ee\uf8f6\uf8f9" for g in glyphs):
+        glyphs = join_extensible_delimiters(glyphs)
+    if any(unsupported_math_glyph(g) for g in glyphs):
+        # Retain the source crop and reference target instead of guessing a
+        # relation or emitting a visually incomplete fraction.
+        return []
     complete = not page.has_unmapped_glyphs(region) and complete_pdf_formula(glyphs)
     glyphs, fractions = display_atoms(page, region, glyphs)
-    rows = display_rows(glyphs)
+    anchors = {value: members[-1].base for value, _, members in labels}
+    rows = display_rows(glyphs, anchors.values() if len(numbers) > 1 or fractions else ())
     if len(numbers) <= 1:
         latex = recognize_rows(page, region, mask, rows, recognizer, stats, fractions, complete=complete)
         return [{"latex": latex, "number": numbers[0]["value"] if numbers else None}] if latex else []
@@ -1189,19 +2509,26 @@ def display_for(item, pages, recognizer, stats):
     if len(rows) < len(numbers):
         return []
 
-    # Geometry, rather than model tokens, attaches the actual source tags.
-    index = 0
+    # Preserve unnumbered lines, including a leading LHS or a final
+    # continuation. Never assign two different tags to the same row.
+    baselines = [row_baseline(row, max(g.size for g in row)) for row in rows]
+    targets = [anchors.get(n["value"], n["rect"][1] + .75 * n["rect"][3]) for n in numbers]
+    matches = [min(range(len(rows)), key=lambda i: abs(baselines[i] - y)) for y in targets]
+    if any(i >= j for i, j in zip(matches, matches[1:])):
+        return []
+    cuts = [0]
+    for i, j in zip(matches, matches[1:]):
+        midpoint = (baselines[i] + baselines[j]) / 2
+        cuts.append(next((k for k in range(i + 1, j) if baselines[k] > midpoint), j))
+    cuts.append(len(rows))
     results = []
-    for number in numbers:
-        index = min(range(index, len(rows)), key=lambda i: abs(np.median([g.base for g in rows[i]]) - number["rect"][1]))
-        row = rows[index]
-        latex = recognize_rows(page, box(union(row)), mask, [row], recognizer, stats, fractions, complete=complete)
+    for number, start, end in zip(numbers, cuts, cuts[1:]):
+        group = rows[start:end]
+        crop = box(union([g for row in group for g in row]))
+        latex = recognize_rows(page, crop, mask, group, recognizer, stats, fractions, complete=complete)
         if not latex:
             return []
         results.append({"latex": latex, "number": number["value"]})
-        index += 1
-        if index == len(rows) and len(results) < len(numbers):
-            return []
     return results
 
 
@@ -1234,7 +2561,7 @@ def recognize_rows(page, region, mask, rows, recognizer, stats, fractions=0, *, 
     if cases and valid_latex(cases):
         stats["display_geometry"] += 1
         return cases
-    values = [inline_latex(row) for row in geometric_rows]
+    values = [case_condition(row) for row in geometric_rows]
     use_model = not glyph_count or (ambiguous and len(rows) <= 2 and region[3] < 42) or (
         not complete and len(rows) == 1 and glyph_count <= 16 and region[3] <= 28)
     if use_model:
@@ -1274,12 +2601,19 @@ def recognize_document(request, recognizer, stats):
     result = {"display": {}, "inline": {}}
     with closing(pdfium.PdfDocument(request["pdf"])) as document:
         pages = {}
+        votes = {}
         for index, (indices, kind, item) in enumerate(jobs):
             for page in indices:
                 if page not in pages:
-                    pages[page] = Page(document[page], check_mapping=page in display_pages)
+                    pages[page] = Page(document[page], check_mapping=page in display_pages,
+                                       math_glyphs=request.get("mathGlyphs", {}).get(str(page)))
             if kind == "display":
-                formulas = display_for(item, pages, recognizer, stats)
+                page_votes = None
+                if item.get("scanned") and isinstance(recognizer, ImageRecognizer):
+                    if indices[0] not in votes:
+                        votes[indices[0]] = PageScanVotes()
+                    page_votes = votes[indices[0]]
+                formulas = display_for(item, pages, recognizer, stats, page_votes)
             else:
                 formulas = inline_for(item, pages)
             if formulas:
@@ -1287,6 +2621,8 @@ def recognize_document(request, recognizer, stats):
             # A cross-page paragraph can keep its neighbors alive until their final use.
             for page in indices:
                 if last_use[page] == index:
+                    if page in votes:
+                        votes.pop(page).restore(result["display"], stats)
                     pages.pop(page).page.close()
     return result
 

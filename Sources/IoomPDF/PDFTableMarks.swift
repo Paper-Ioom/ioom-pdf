@@ -19,6 +19,13 @@ struct PDFTableMarks {
     fileprivate var text: [TextRun] = []
     private var baselineOrder: [Int] = []
     fileprivate var rules: [Rule] = []
+    /// Small filled outlines, including compound paths such as the two strokes of "=".
+    struct Outline {
+        let bounds: CGRect
+        let contours: Int
+        var rightArrow = false
+    }
+    fileprivate(set) var outlines: [Outline] = []
 
     init(geometry: PageGeometry) {
         self.init(scanner: TableMarkScanner(geometry: geometry))
@@ -90,6 +97,48 @@ struct PDFTableMarks {
             else { upper = middle }
         }
         return baselineOrder[lower...]
+    }
+
+    func containsMathA(in box: CGRect) -> Bool {
+        for i in runsStarting(at: box.minY) {
+            let run = text[i]
+            if run.baseline > box.maxY + 1 { break }
+            if run.x.overlaps(box.minX..<box.maxX), run.font.name.hasPrefix("TeX-matha") { return true }
+        }
+        return false
+    }
+
+    /// PDFKit may deliver a single selection containing both the expression
+    /// and its number. Separate them only across a measured gap in text runs.
+    func equationBody(in box: CGRect, tag: PaperEquationNumber, height: CGFloat) -> CGRect? {
+        let edge = tag.bounds.maxX
+        guard height > 0, edge >= box.midX, box.width > 4 * height else { return nil }
+        var runs: [TextRun] = []
+        for index in runsStarting(at: box.minY) {
+            let run = text[index]
+            if run.baseline > box.maxY { break }
+            guard run.x.lowerBound >= box.minX - 1, run.x.upperBound <= edge + 1, run.font.size > 0 else { continue }
+            runs.append(run)
+        }
+        runs.sort { $0.x.lowerBound > $1.x.lowerBound }
+        guard let last = runs.first, edge - last.x.upperBound < height else { return nil }
+        var labelLeft = edge
+        var body = CGRect.null
+        for run in runs {
+            if body.isNull && labelLeft - run.x.upperBound < 1.3 * height {
+                labelLeft = min(labelLeft, run.x.lowerBound)
+                if edge - labelLeft > height * (2 + CGFloat(tag.value.count)) { return nil }
+                continue
+            }
+            guard run.x.upperBound < labelLeft else { return nil }
+            let em = run.font.size
+            let rect = CGRect(x: run.x.lowerBound, y: run.baseline - em * 0.82,
+                              width: run.x.upperBound - run.x.lowerBound, height: em * 1.08)
+            body = body.union(rect)
+        }
+        guard body.isFiniteRegion, body.width >= height, body.minX - box.minX < height * 1.5,
+              body.height >= box.height * 0.37 else { return nil }
+        return body.insetBy(dx: -0.75, dy: -0.75).intersection(box)
     }
 
     func dominantFont(in box: CGRect) -> HeadingFont? {
@@ -251,6 +300,7 @@ private final class TableMarkScanner {
     private var inText = false
     private var points: [CGPoint] = []
     private var straight = true
+    private var contours = 0
     private var marks = PDFTableMarks()
 
     init(geometry: PageGeometry) {
@@ -413,9 +463,9 @@ private final class TableMarkScanner {
         ("m", { scanner, info in context(info).pathPoint(scanner, move: true) }),
         ("l", { scanner, info in context(info).pathPoint(scanner, move: false) }),
         ("re", { scanner, info in context(info).rectangle(scanner) }),
-        ("c", { _, info in context(info).straight = false }),
-        ("v", { _, info in context(info).straight = false }),
-        ("y", { _, info in context(info).straight = false }),
+        ("c", { scanner, info in context(info).curve(scanner) }),
+        ("v", { scanner, info in context(info).curve(scanner) }),
+        ("y", { scanner, info in context(info).curve(scanner) }),
         ("S", { _, info in context(info).finishPath(stroke: true, fill: false) }),
         ("s", { _, info in context(info).finishPath(stroke: true, fill: false) }),
         ("f", { _, info in context(info).finishPath(stroke: false, fill: true) }),
@@ -559,8 +609,18 @@ private final class TableMarkScanner {
 
     private func pathPoint(_ scanner: CGPDFScannerRef, move: Bool) {
         guard let y = Self.pop(scanner), let x = Self.pop(scanner) else { return }
-        if move && !points.isEmpty { straight = false }
+        if move {
+            contours += 1
+            if !points.isEmpty { straight = false }
+        }
         points.append(upright(CGPoint(x: x, y: y).applying(graphics.ctm)))
+    }
+
+    // All three PDF cubic operators end with the destination point.
+    private func curve(_ scanner: CGPDFScannerRef) {
+        straight = false
+        guard points.count < 160, marks.outlines.count < 2048 else { return }
+        pathPoint(scanner, move: false)
     }
 
     private func rectangle(_ scanner: CGPDFScannerRef) {
@@ -574,7 +634,28 @@ private final class TableMarkScanner {
     }
 
     private func finishPath(stroke: Bool, fill: Bool) {
-        defer { points.removeAll(keepingCapacity: true); straight = true }
+        defer { points.removeAll(keepingCapacity: true); straight = true; contours = 0 }
+        if fill, !straight, contours > 0, (4..<160).contains(points.count), marks.outlines.count < 2048 {
+            var minX = points[0].x, maxX = minX, minY = points[0].y, maxY = minY
+            for p in points {
+                minX = min(minX, p.x)
+                maxX = max(maxX, p.x)
+                minY = min(minY, p.y)
+                maxY = max(maxY, p.y)
+            }
+            if (0.4...36).contains(maxX - minX), (0.4...42).contains(maxY - minY) {
+                let box = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                // A thin shaft spans both horizontal extremes. The top and
+                // bottom extremes belong to the head on its right.
+                let arrow = contours == 1 && (1.4...2.8).contains(box.width / box.height)
+                    && points.allSatisfy { p in
+                        if p.x == minX || p.x == maxX { return abs(p.y - box.midY) < box.height * 0.1 }
+                        if p.y == minY || p.y == maxY { return p.x > minX + 0.6 * box.width }
+                        return true
+                    }
+                marks.outlines.append(.init(bounds: box, contours: contours, rightArrow: arrow))
+            }
+        }
         guard straight, (fill || (stroke && !graphics.dashed)), points.count >= 2 else { return }
         let xs = points.map(\.x), ys = points.map(\.y)
         let x0 = xs.min()!, x1 = xs.max()!, y0 = ys.min()!, y1 = ys.max()!

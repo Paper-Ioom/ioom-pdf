@@ -2,14 +2,14 @@ import Darwin
 import Foundation
 import IoomPDF
 
-private let version = "v0.2"
+private let version = "v0.3.9"
 
 private let usage = """
 Usage: ioom-pdf <paper.pdf> [-o <path>] [options]
 
   -o, --output PATH       Output file (default: next to the PDF), or - for JSON on stdout
   --format FORMAT         json (default) or markdown (inferred from .md or .markdown)
-  --no-ocr                Skip Vision page and chart OCR
+  --no-ocr                Skip page and chart OCR, including the local fallback
   --pdfkit-text           Use PDFKit for all text layers
   --ocr-language TAG      Add a Vision language tag, e.g. en-US or zh-Hans
   --jobs N                Limit concurrent page parsing (default: automatic)
@@ -21,6 +21,7 @@ Usage: ioom-pdf <paper.pdf> [-o <path>] [options]
   -h, --help              Show this help
 
 Markdown preview options:
+  --backlinks             Link grouped references and add return links to each source mention
   --dpi N                 PNG resolution, 72–600 (default: 216)
   --figure-format FORMAT  Figure assets as auto (default), pdf or png
   --layout-pdf PATH       Copy original pages with block, caption and reading-order annotations
@@ -66,7 +67,7 @@ private func run(arguments: [String]) throws {
             input = URL(fileURLWithPath: argument)
             continue
         }
-        if ["--dpi", "--figure-format", "--layout-pdf"].contains(argument) {
+        if ["--dpi", "--figure-format", "--layout-pdf", "--backlinks"].contains(argument) {
             markdownOption = argument
         }
         switch argument {
@@ -103,6 +104,7 @@ private func run(arguments: [String]) throws {
         case "--no-ocr": options.parse.useOCR = false
         case "--pdfkit-text": options.parse.useDirectText = false
         case "--latex": useLatex = true
+        case "--backlinks": options.backlinks = true
         case "--math-ocr-root":
             guard let value = arguments.next(), !value.isEmpty else {
                 throw ArgumentError(message: "--math-ocr-root requires a directory.")
@@ -139,6 +141,11 @@ private func run(arguments: [String]) throws {
             throw ArgumentError(message: "--latex requires visual detection. Remove --text-only.")
         }
         options.formulaOCR = try localFormulaOCR(root: mathRoot)
+        if options.parse.useOCR {
+            let installed = ["/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract"]
+            options.parse.tesseractFallback = installed.first(where: FileManager.default.isExecutableFile(atPath:))
+                .map { URL(fileURLWithPath: $0) }
+        }
     }
     let destination = output ?? input.deletingPathExtension().appendingPathExtension(format.fileExtension)
     let clock = ContinuousClock()
@@ -153,6 +160,7 @@ private func run(arguments: [String]) throws {
         if let formulas = article.formulas {
             let display = formulas.display.reduce(0) { $0 + $1.formulas.count }
             let inline = formulas.inline.reduce(0) { $0 + $1.formulas.count }
+                + (formulas.tableCells ?? []).reduce(0) { $0 + $1.formulas.count }
             let fallback = formulas.display.filter { $0.formulas.isEmpty }.count
             writeError("\(display) display formulas, \(inline) inline formulas, \(fallback) equation source fallbacks")
         }

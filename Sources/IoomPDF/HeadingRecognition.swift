@@ -8,7 +8,7 @@ struct HeadingFont: Hashable {
 }
 
 private let headingNumber = try! NSRegularExpression(
-    pattern: #"^(\d{1,3}(?:\.\d{1,3}){0,5}|[A-Z](?:\.\d{1,3}){1,5}|[IVXLCDM]{1,6}(?=\.)|[A-Z])\.?\s+(?=[\p{Lu}\p{Han}])"#
+    pattern: #"^(\d{1,3}(?:\.\d{1,3}){0,5}|[A-Z](?:\.\d{1,3}){1,5}|[IVXLCDM]{1,6}(?=\.)|[A-Z])\.?\s+(?=[\p{Lu}\p{Han}]|\p{Ll}[-‐]\p{Lu})"#
 )
 private let namedHeadingNumber = try! NSRegularExpression(
     pattern: #"^(?:Chapter|Part|Section|Activity|Experiment|Example|Exercise|Lesson|Unit)\s+\d{1,3}(?:\.\d+)*(?:[.:：]?\s|$)"#,

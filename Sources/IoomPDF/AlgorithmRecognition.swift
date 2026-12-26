@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public struct PaperAlgorithmLine: Encodable {
+public struct PaperAlgorithmLine: Codable {
     public let label: String?
     public let indentation: Int
     public let text: String

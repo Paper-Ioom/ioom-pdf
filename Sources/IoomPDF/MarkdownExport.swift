@@ -11,6 +11,7 @@ public struct MarkdownOptions {
     public var overwrite: Bool
     public var formulaOCR: FormulaOCR?
     public var figureFormat: FigureFormat
+    public var backlinks: Bool = false
     /// Optional copy of the original pages with block and reading-order labels.
     public var layoutPDF: URL?
 
@@ -194,16 +195,26 @@ extension PaperDocument {
             try write("**Publication sidebar**")
             for item in sidebar { try write("> " + Self.paragraph(item.text)) }
         }
-        var bibliographyAnchors: [String: [String]] = [:]
-        for entry in article.information?.bibliography ?? [] {
-            guard let first = entry.occurrences.first else { continue }
-            bibliographyAnchors["\(first.sectionIndex):\(first.blockIndex)", default: []].append(entry.id)
+        var anchors: [String: [String]] = [:]
+        var links: [String: [(index: Int, link: PaperCitation)]] = [:]
+        var returns: [String: [Int]] = [:]
+        for target in article.referenceGraph?.targets ?? [] {
+            anchors["\(target.sectionIndex):\(target.blockIndex)", default: []].append(target.id)
         }
-        var bibliographyLinks: [String: [PaperReference]] = [:]
-        for citation in article.information?.citations ?? [] {
-            guard citation.targets.count == 1, let target = citation.targets.first else { continue }
-            bibliographyLinks["\(citation.sectionIndex):\(citation.blockIndex)", default: []]
-                .append(PaperReference(target: target, range: citation.range))
+        for (index, link) in (article.referenceGraph?.mentions ?? []).enumerated() {
+            let key = "\(link.sectionIndex):\(link.blockIndex)"
+            guard options.backlinks || link.targets.count == 1 else { continue }
+            // Preserve the equation when a bracketed index looks like a citation.
+            if (math?.inline[key] ?? []).contains(where: { formula in
+                guard formula.start >= 0, formula.length > 0,
+                      formula.start <= Int.max - formula.length else { return false }
+                let range = NSRange(location: formula.start, length: formula.length)
+                return NSIntersectionRange(range, link.range).length > 0
+            }) { continue }
+            links[key, default: []].append((options.backlinks ? index : -1, link))
+            if options.backlinks {
+                for id in link.targets { returns[id, default: []].append(index) }
+            }
         }
         for (sectionIndex, section) in (article.sections ?? []).enumerated() {
             if let heading = section.heading {
@@ -220,8 +231,12 @@ extension PaperDocument {
                     let block = item.block
                     let key = "\(sectionIndex):\(blockIndex)"
                     let inline = math?.inline[key] ?? []
-                    for anchor in bibliographyAnchors[key] ?? [] {
-                        try write("<a id=\"\(anchor)\"></a>")
+                    for anchor in anchors[key] ?? [] {
+                        let back = (returns[anchor] ?? []).enumerated().map { number, index in
+                            "[↩\(number + 1)](#mention-\(index))"
+                        }
+                        let prefix = "<a id=\"\(anchor)\"></a>"
+                        try write(back.isEmpty ? prefix : prefix + " " + back.joined(separator: " "))
                     }
                     if !fundingRegions.isEmpty {
                         let matchesFunding = fundingRegions.contains(item.region)
@@ -234,17 +249,9 @@ extension PaperDocument {
                         markdown = String(repeating: "#", count: block.headingLevel ?? 2)
                             + " " + Self.escape(block.text ?? "")
                     case .paragraph, .footnote:
-                        let existing = item.references ?? []
-                        let links = (bibliographyLinks[key] ?? []).filter { link in
-                            !existing.contains { NSIntersectionRange($0.range, link.range).length > 0 }
-                                && !inline.contains { formula in
-                                    guard formula.start >= 0, formula.length > 0,
-                                          formula.start <= Int.max - formula.length else { return false }
-                                    let range = NSRange(location: formula.start, length: formula.length)
-                                    return NSIntersectionRange(range, link.range).length > 0
-                                }
-                        }
-                        markdown = Self.paragraph(block.text ?? "", references: existing + links, formulas: inline)
+                        let notes = (item.references ?? []).filter { $0.note != nil }
+                        markdown = Self.paragraph(block.text ?? "", references: notes, formulas: inline,
+                                                  mentions: links[key] ?? [])
                     case .byline:
                         markdown = "**" + Self.paragraph(block.text ?? "", references: item.references ?? []) + "**"
                     case .affiliation:
@@ -258,7 +265,10 @@ extension PaperDocument {
                             + "\n\n> OCR failed for page \(index + 1).\n\n![\(label)](\(path))"
                     case .table where block.table != nil:
                         let path = try preparedAssets[key] ?? assetPath(block, page: index)
-                        let body = Self.structuredTable(block.table!, caption: block.text, formulas: inline)
+                        let body = Self.structuredTable(block.table!, caption: block.text, formulas: inline) { row, cell in
+                            let id = FormulaOCRRequest.cellID(blockID: key, row: row, cell: cell)
+                            return math?.inline[id] ?? []
+                        }
                         markdown = Self.sourceLocation(block, page: index + 1) + "\n\n" + body
                             + "\n\n[Source crop](\(path))"
                     case .table where block.tableRows != nil:
@@ -290,7 +300,6 @@ extension PaperDocument {
                             markdown = Self.imageLink(block, page: index + 1, path: path, formulas: inline)
                         }
                     }
-                    if let id = item.identifier { try write("<a id=\"\(id)\"></a>") }
                     try write(markdown)
                     if let note = block.note { try write(Self.paragraph(note)) }
                 }
@@ -432,39 +441,75 @@ extension PaperDocument {
     }
 
     private static func structuredTable(_ structure: PaperTable, caption: String?,
-                                        formulas: [FormulaOCRResult.Inline]) -> String {
+                                        formulas: [FormulaOCRResult.Inline],
+                                        cellFormulas: (Int, Int) -> [FormulaOCRResult.Inline]) -> String {
         let headers = structure.rows.prefix { $0.role == .header }
         let prefix = caption.map { paragraph($0, formulas: formulas) + "\n\n" } ?? ""
         if headers.count == 1 && !structure.rows.contains(where: { $0.cells.contains { $0.columnSpan > 1 } }) {
-            let lines = structure.rows.map { row in
-                "| " + row.cells.map { styledCell($0, html: false) }.joined(separator: " | ") + " |"
+            let lines = structure.rows.enumerated().map { index, row in
+                let cells = row.cells.enumerated().map { column, cell in
+                    styledCell(cell, html: false, formulas: cellFormulas(index, column))
+                }
+                return "| " + cells.joined(separator: " | ") + " |"
             }
             let separator = "|" + String(repeating: " --- |", count: structure.columnCount)
             return prefix + ([lines[0], separator] + lines.dropFirst()).joined(separator: "\n")
         }
-        func htmlRow(_ row: PaperTable.Row) -> String {
+        func htmlRow(_ index: Int) -> String {
+            let row = structure.rows[index]
             let tag = row.role == .data ? "td" : "th"
-            let cells = row.cells.map { cell in
+            let cells = row.cells.enumerated().map { column, cell in
                 let span = cell.columnSpan > 1 ? " colspan=\"\(cell.columnSpan)\"" : ""
-                let text = styledCell(cell, html: true)
+                let text = styledCell(cell, html: true, formulas: cellFormulas(index, column))
                 return "<\(tag)\(span)>\(text)</\(tag)>"
             }.joined()
             return "<tr>\(cells)</tr>"
         }
-        let header = headers.map(htmlRow).joined(separator: "\n")
-        let body = structure.rows.dropFirst(headers.count).map(htmlRow).joined(separator: "\n")
+        let header = headers.indices.map(htmlRow).joined(separator: "\n")
+        let body = structure.rows.indices.dropFirst(headers.count).map(htmlRow).joined(separator: "\n")
         return prefix + "<table>\n<thead>\n" + header + "\n</thead>\n<tbody>\n" + body + "\n</tbody>\n</table>"
     }
 
-    private static func styledCell(_ cell: PaperTable.Cell, html: Bool) -> String {
-        cell.runs.map { run in
-            var text = html ? run.text.replacingOccurrences(of: "&", with: "&amp;")
-                .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
-                : escape(run.text).replacingOccurrences(of: "|", with: "\\|")
-            if run.isBold { text = "<strong>" + text + "</strong>" }
-            if run.isUnderlined { text = "<u>" + text + "</u>" }
-            return text
-        }.joined()
+    static func styledCell(_ cell: PaperTable.Cell, html: Bool, formulas: [PaperInlineFormula]) -> String {
+        func encode(_ value: String, math: Bool) -> String {
+            if html {
+                return value.replacingOccurrences(of: "&", with: "&amp;")
+                    .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+            }
+            return (math ? value : escape(value)).replacingOccurrences(of: "|", with: "\\|")
+        }
+        func style(_ text: String, _ run: PaperTable.TextRun) -> String {
+            let bold = run.isBold ? "<strong>" + text + "</strong>" : text
+            return run.isUnderlined ? "<u>" + bold + "</u>" : bold
+        }
+        guard !formulas.isEmpty else {
+            return cell.runs.map { style(encode($0.text, math: false), $0) }.joined()
+        }
+        // A formula may cross style boundaries. Emit it once and keep the
+        // original styling on either side, even with non-BMP characters.
+        let text = cell.text
+        let edits = inlineEdits(text, references: [], formulas: formulas)
+        var offset = 0
+        var output = ""
+        for run in cell.runs {
+            let end = offset + run.text.utf16.count
+            var cursor = offset
+            for edit in edits where edit.range.location < end && NSMaxRange(edit.range) > offset {
+                if cursor < edit.range.location {
+                    let part = NSRange(location: cursor - offset, length: edit.range.location - cursor)
+                    output += style(encode((run.text as NSString).substring(with: part), math: false), run)
+                }
+                if edit.range.location >= offset && !edit.markdown.isEmpty {
+                    output += style(encode(edit.markdown, math: true), run)
+                }
+                cursor = min(end, NSMaxRange(edit.range))
+            }
+            if cursor < end {
+                output += style(encode((run.text as NSString).substring(from: cursor - offset), math: false), run)
+            }
+            offset = end
+        }
+        return output
     }
 
     private static func table(_ rows: [[String]], caption: String?, formulas: [FormulaOCRResult.Inline]) -> String {
@@ -483,13 +528,39 @@ extension PaperDocument {
     }
 
     static func paragraph(_ text: String, references: [PaperReference] = [],
-                          formulas: [FormulaOCRResult.Inline] = []) -> String {
+                          formulas: [FormulaOCRResult.Inline] = [],
+                          mentions: [(index: Int, link: PaperCitation)] = []) -> String {
+        let insertions = inlineEdits(text, references: references, formulas: formulas, mentions: mentions)
+        var escaped = ""
+        var start = text.startIndex
+        for item in insertions {
+            guard let range = Range(item.range, in: text), start <= range.lowerBound else { continue }
+            escaped += escape(String(text[start..<range.lowerBound]))
+            escaped += item.markdown
+            start = range.upperBound
+        }
+        escaped += escape(String(text[start...]))
+        if escaped.hasPrefix("• ") { return "- " + escaped.dropFirst(2) }
+        return escaped.replacingOccurrences(of: #"^(\d{1,9})([.)])(?=\s)"#, with: "$1\\\\$2",
+                                            options: .regularExpression)
+    }
+
+    private static func inlineEdits(_ text: String, references: [PaperReference], formulas: [PaperInlineFormula],
+                                    mentions: [(index: Int, link: PaperCitation)] = [])
+        -> [(range: NSRange, markdown: String)] {
         var insertions: [(range: NSRange, markdown: String)] = references.compactMap { reference in
             guard let range = Range(reference.range, in: text) else { return nil }
             if let note = reference.note {
                 return (reference.range, "<sup><a id=\"\(note.identifier)\" href=\"#\(reference.target)\">\(note.marker)</a></sup>")
             }
             return (reference.range, "[\(escape(String(text[range])))](#\(reference.target))")
+        }
+        for (index, link) in mentions {
+            guard let range = Range(link.range, in: text), let first = link.targets.first else { continue }
+            let prefix = index < 0 ? "" : "<a id=\"mention-\(index)\"></a>"
+            let label = escape(String(text[range]))
+            let extra = link.targets.dropFirst().enumerated().map { n, id in " [↗\(n + 2)](#\(id))" }.joined()
+            insertions.append((link.range, prefix + "[\(label)](#\(first))" + extra))
         }
         let textLength = text.utf16.count
         func editRange(_ start: Int, _ length: Int) -> NSRange? {
@@ -517,18 +588,12 @@ extension PaperDocument {
                 insertions.append((omitted, ""))
             }
         }
-        var escaped = ""
-        var start = text.startIndex
-        for item in insertions.sorted(by: { $0.range.location < $1.range.location }) {
-            guard let range = Range(item.range, in: text), start <= range.lowerBound else { continue }
-            escaped += escape(String(text[start..<range.lowerBound]))
-            escaped += item.markdown
-            start = range.upperBound
+        var end = 0
+        return insertions.sorted { $0.range.location < $1.range.location }.filter { item in
+            guard item.range.location >= end, Range(item.range, in: text) != nil else { return false }
+            end = NSMaxRange(item.range)
+            return true
         }
-        escaped += escape(String(text[start...]))
-        if escaped.hasPrefix("• ") { return "- " + escaped.dropFirst(2) }
-        return escaped.replacingOccurrences(of: #"^(\d{1,9})([.)])(?=\s)"#, with: "$1\\\\$2",
-                                            options: .regularExpression)
     }
 
     private static func escape(_ text: String) -> String {

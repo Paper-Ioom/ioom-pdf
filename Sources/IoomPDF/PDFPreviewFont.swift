@@ -33,7 +33,7 @@ final class PDFPreviewFont {
         body = descendant ?? dictionary
         let encodingDictionary = pdfDictionary(dictionary, "Encoding")
         encoding = encodingDictionary.map { pdfName($0, "BaseEncoding") } ?? pdfName(dictionary, "Encoding")
-        differences = encodingDictionary.map(Self.glyphNames) ?? [:]
+        differences = encodingDictionary.map(pdfGlyphNames) ?? [:]
         charProcs = pdfDictionary(dictionary, "CharProcs")
         resources = pdfDictionary(dictionary, "Resources")
         if subtype == "Type3", let values = pdfArray(dictionary, "FontMatrix").flatMap({ pdfNumbers($0) }),
@@ -124,23 +124,6 @@ final class PDFPreviewFont {
               format == .raw, CFDataGetLength(data) <= 131072
         else { return nil }
         return data as Data
-    }
-
-    private static func glyphNames(_ encoding: CGPDFDictionaryRef) -> [Int: String] {
-        guard let array = pdfArray(encoding, "Differences"), CGPDFArrayGetCount(array) <= 512 else { return [:] }
-        var result: [Int: String] = [:]
-        var code: CGPDFInteger = 0
-        for index in 0..<CGPDFArrayGetCount(array) {
-            var new: CGPDFInteger = 0
-            var name: UnsafePointer<CChar>?
-            if CGPDFArrayGetInteger(array, index, &new) {
-                code = new
-            } else if (0...255).contains(code), CGPDFArrayGetName(array, index, &name), let name {
-                result[code] = String(cString: name)
-                code += 1
-            }
-        }
-        return result
     }
 
     private static let standardFaces: Set<String> = [

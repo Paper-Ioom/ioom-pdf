@@ -1,0 +1,625 @@
+{
+  "hyperlinks": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/fduthesis/fduthesis.pdf",
+    "sha256": "e5e4db4a82dba4c19c279077c5a2d327b87a703c318a63059c6267b41ce20db6",
+    "page": 9,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20220710)",
+    "tables": [
+      {
+        "caption": "表 4 西文字体与脚注编号样式默认值的对应关系",
+        "rows": 2,
+        "cols": 5,
+        "colspans": [],
+        "checks": [
+          [1, 1, "西文字体设置"],
+          [1, 2, "libertinus"],
+          [1, 3, "lm"],
+          [1, 4, "palatino"],
+          [1, 5, "times"],
+          [2, 1, "脚注编号样式默认值"],
+          [2, 2, "libertinus"],
+          [2, 3, "pifont"],
+          [2, 4, "pifont"],
+          [2, 5, "xits"]
+        ],
+        "box": [
+          189.33,
+          116.33,
+          467.33,
+          155.67
+        ]
+      },
+      {
+        "caption": "表 5 预定义的超链接颜色方案",
+        "rows": 6,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "选项"],
+          [1, 2, "链接"],
+          [1, 3, "URL"],
+          [1, 4, "引用"],
+          [2, 1, "default"],
+          [2, 3, "https://g.cn"],
+          [3, 1, "classic"],
+          [3, 3, "https://g.cn"],
+          [4, 3, "https://g.cn"],
+          [5, 3, "https://g.cn"],
+          [6, 3, "https://g.cn"]
+        ],
+        "box": [
+          164.67,
+          324.67,
+          492.0,
+          420.33
+        ]
+      }
+    ]
+  },
+  "updates": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/support/tlmgr-intro-zh-cn/tlmgr-intro-zh-cn.pdf",
+    "sha256": "93e839c880059150bbc09717ed2f1126b7d4721c3b99f0bf8b68bff0afb39b84",
+    "page": 10,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20210318)",
+    "tables": [
+      {
+        "caption": "表 1: update 的几种关系",
+        "rows": 4,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "tlmgr update -self"],
+          [1, 2, "# 仅升级 tlmgr 本身"],
+          [2, 1, "tlmgr update -self -all"],
+          [2, 2, "# 升级 tlmgr 本身和全部可升级软件包"],
+          [3, 1, "tlmgr upadte -force -all"],
+          [3, 2, "# 升级全部软件包但是不升级 tlmgr"],
+          [4, 2, "# 最后一个有风险, 不建议使用!"]
+        ],
+        "box": [
+          131.33,
+          103.33,
+          480.67,
+          172.0
+        ]
+      }
+    ]
+  },
+  "style": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/xelatex/hfutthesis/hfutthesis-doc.pdf",
+    "sha256": "73e833b232b2e64cf9c7a6ada9ac009a5713f65265cccbfb7bfe7a2dfbb030d4",
+    "page": 11,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20210318)",
+    "tables": [
+      {
+        "caption": "表 6: 参考文献表样式的配置参数",
+        "rows": 10,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "参数值"],
+          [1, 2, "默认值"],
+          [1, 3, "功能"],
+          [2, 1, "uppercase.name"],
+          [2, 2, "#0"],
+          [2, 3, "将著者姓名转为大写"],
+          [3, 1, "sentence.case.title"],
+          [3, 2, "#1"],
+          [4, 1, "link.title"],
+          [4, 2, "#0"],
+          [5, 1, "show.mark"],
+          [5, 2, "#0"],
+          [5, 3, "显示文献类型标识"],
+          [6, 1, "italic.jounal"],
+          [6, 2, "#1"],
+          [6, 3, "西文期刊名使用斜体"],
+          [7, 1, "show.missing.address.publisher"],
+          [7, 2, "#0"],
+          [8, 1, "show.url"],
+          [8, 2, "#1"],
+          [8, 3, "显示 url"],
+          [9, 1, "show.doi"],
+          [9, 2, "#1"],
+          [9, 3, "显示 doi"],
+          [10, 1, "show.note"],
+          [10, 2, "#0"]
+        ],
+        "box": [
+          144.67,
+          152.0,
+          505.0,
+          317.33
+        ]
+      }
+    ]
+  },
+  "wireless": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/uestcthesis/doc/uestcthesis-doc.pdf",
+    "sha256": "9870299ed18f023b72162a98aeea1c41a404dced46082299c500d9f2d0be61ea",
+    "page": 30,
+    "family": "numeric_symbols",
+    "producer": "pdfTeX-1.40.14",
+    "tables": [
+      {
+        "caption": "表 4–2 目前学术界广泛推荐使用的三线表",
+        "rows": 4,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "项目"],
+          [1, 2, "频率"],
+          [1, 3, "技术"],
+          [2, 2, "2.4GHz"],
+          [2, 3, "DSSS"],
+          [3, 1, "蓝牙"],
+          [3, 2, "2.4GHz"],
+          [3, 3, "FHSS"],
+          [4, 1, "HomeRF"],
+          [4, 2, "2.4GHz"],
+          [4, 3, "FHSS"]
+        ],
+        "box": [
+          212.33,
+          243.0,
+          383.0,
+          326.67
+        ]
+      },
+      {
+        "caption": "表 4–3 带辅助线的三线表",
+        "rows": 5,
+        "cols": 3,
+        "colspans": [
+          [1, 2, 2]
+        ],
+        "checks": [
+          [1, 2, "参数"],
+          [2, 1, "项目"],
+          [2, 2, "频率"],
+          [2, 3, "技术"],
+          [3, 2, "2.4GHz"],
+          [3, 3, "DSSS"],
+          [4, 1, "蓝牙"],
+          [4, 2, "2.4GHz"],
+          [4, 3, "FHSS"],
+          [5, 1, "HomeRF"],
+          [5, 2, "2.4GHz"],
+          [5, 3, "FHSS"]
+        ],
+        "box": [
+          212.33,
+          501.0,
+          383.0,
+          608.33
+        ]
+      }
+    ]
+  },
+  "fontset": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/xelatex/buctthesis/buctthesis.pdf",
+    "sha256": "67461cd27cc1ebe69fafc093787ed9010ec1f5014886ab8d7c7eadc29dd33de8",
+    "page": 6,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20220710)",
+    "tables": [
+      {
+        "caption": "表 2 模板的字体配置",
+        "rows": 3,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "fontset ="],
+          [1, 2, "windows"],
+          [1, 3, "fandol"],
+          [2, 1, "中文"],
+          [2, 3, "Fandol 字库"],
+          [2, 4, "/"],
+          [3, 1, "西文"],
+          [3, 2, "Times New Roman"],
+          [3, 3, "Times New Roman"],
+          [3, 4, "Times New Roman"]
+        ],
+        "box": [
+          118.0,
+          143.0,
+          534.0,
+          200.33
+        ]
+      }
+    ]
+  },
+  "points": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/ctex/ctex.pdf",
+    "sha256": "372421fadf1a7cc053f129e89ab53800c80643865498e4b0b297fc180e21e5d7",
+    "page": 28,
+    "family": "numeric_symbols",
+    "producer": "xdvipdfmx (20211117)",
+    "tables": [
+      {
+        "caption": "表 25 中文字号",
+        "rows": 17,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 2, "大小 (bp)"],
+          [1, 3, "大小 (pt)"],
+          [1, 4, "意义"],
+          [2, 1, "0"],
+          [2, 2, "42"],
+          [2, 4, "初号"],
+          [3, 1, "−0"],
+          [3, 2, "36"],
+          [3, 3, "36.135"],
+          [3, 4, "小初号"],
+          [4, 1, "1"],
+          [4, 2, "26"],
+          [4, 4, "一号"],
+          [6, 1, "2"],
+          [6, 2, "22"],
+          [6, 4, "二号"],
+          [8, 1, "3"],
+          [8, 2, "16"],
+          [8, 3, "16.06"],
+          [8, 4, "三号"],
+          [10, 1, "4"],
+          [10, 2, "14"],
+          [10, 4, "四号"],
+          [12, 1, "5"],
+          [12, 2, "10.5"],
+          [12, 4, "五号"],
+          [14, 1, "6"],
+          [14, 2, "7.5"],
+          [14, 4, "六号"],
+          [16, 1, "7"],
+          [16, 2, "5.5"],
+          [16, 4, "七号"],
+          [17, 1, "8"],
+          [17, 2, "5"],
+          [17, 4, "八号"]
+        ],
+        "box": [
+          187.0,
+          271.67,
+          496.33,
+          618.33
+        ]
+      }
+    ]
+  },
+  "diagonal": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/xtuthesis/xtuthesis.pdf",
+    "sha256": "e3749c3ebcd2698c2959fd382a274633c7a0f2d6943291ebe88f05ba62365460",
+    "page": 29,
+    "family": "numeric_symbols",
+    "producer": "MiKTeX-xdvipdfmx (0.7.8)",
+    "tables": [
+      {
+        "caption": "表 5.1 Blocking sizes for plain-image of size 256 × 256.",
+        "rows": 4,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 2, "0"],
+          [1, 3, "1"],
+          [1, 4, "2"],
+          [2, 1, "0"],
+          [2, 2, "(8,8)"],
+          [2, 3, "(8,16)"],
+          [2, 4, "(8,32)"],
+          [3, 1, "1"],
+          [3, 2, "(16,8)"],
+          [3, 3, "(16,16)"],
+          [3, 4, "(16,32)"],
+          [4, 1, "2"],
+          [4, 2, "(32,8)"],
+          [4, 3, "(32,16)"],
+          [4, 4, "(32,32)"]
+        ],
+        "box": [
+          194.0,
+          459.67,
+          407.0,
+          555.0
+        ]
+      }
+    ]
+  },
+  "mathfonts": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/xelatex/exam-zh/doc/exam-zh-doc.pdf",
+    "sha256": "bb5bf11bc0696c150a5358c7048e92d3815034bbf16b26d8332ccf3cbc0f113b",
+    "page": 40,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20250205)",
+    "tables": [
+      {
+        "caption": "表 3 数学字体配置",
+        "rows": 10,
+        "cols": 5,
+        "colspans": [],
+        "checks": [
+          [1, 2, "mathfont"],
+          [1, 3, "mathrm"],
+          [1, 4, "mathsf"],
+          [1, 5, "mathtt"],
+          [2, 1, "newcm"],
+          [2, 2, "NewCMMath-Book"],
+          [2, 3, "NewCM10"],
+          [2, 4, "NewCMSans10"],
+          [2, 5, "NewCMMono10"],
+          [3, 1, "lm"],
+          [3, 2, "latinmodern-math"],
+          [3, 3, "lmroman10"],
+          [3, 4, "lmsans10"],
+          [3, 5, "lmmonolt10"],
+          [4, 1, "stix"],
+          [5, 1, "xits"],
+          [6, 1, "libertinus"],
+          [7, 1, "cambria"],
+          [7, 2, "Cambria Math"],
+          [8, 1, "pala"],
+          [8, 2, "tgpagella-math"],
+          [9, 1, "garamond"],
+          [9, 2, "Garamond-Math"],
+          [10, 1, "asana"],
+          [10, 2, "Asana Math"]
+        ],
+        "box": [
+          142.67,
+          116.33,
+          521.0,
+          268.0
+        ]
+      }
+    ]
+  },
+  "regression": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/elegantnote/elegantnote-cn.pdf",
+    "sha256": "40fd6aabb6c657bf468711efcb761cade0407240d13fd51cc6e280f6ce9f423c",
+    "page": 10,
+    "family": "numeric_symbols",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "caption": "表 1: 燃油效率与汽车价格",
+        "rows": 9,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 2, "(1)"],
+          [1, 3, "(2)"],
+          [2, 1, "燃油效率"],
+          [2, 2, "-238.90***"],
+          [2, 3, "-49.51"],
+          [3, 2, "(53.08)"],
+          [3, 3, "(86.16)"],
+          [4, 1, "汽车重量"],
+          [4, 3, "1.75***"],
+          [5, 3, "(0.641)"],
+          [6, 1, "常数项"],
+          [6, 2, "11253.00***"],
+          [6, 3, "1946.00"],
+          [7, 2, "(1171.00)"],
+          [7, 3, "(3597.00)"],
+          [8, 1, "观测数"],
+          [8, 2, "74"],
+          [8, 3, "74"],
+          [9, 2, "0.220"],
+          [9, 3, "0.293"]
+        ],
+        "box": [
+          263.33,
+          70.33,
+          456.67,
+          245.33
+        ]
+      }
+    ]
+  },
+  "bilingual": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/sjtutex/sjtutex.pdf",
+    "sha256": "5894036dc56d892cb7b3f34afd9805ae8fecbb107a994849e776964f5736053c",
+    "page": 13,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "caption": "表 6 预定义的数学环境",
+        "rows": 4,
+        "cols": 7,
+        "colspans": [],
+        "checks": [
+          [1, 1, "assumption"],
+          [1, 2, "axiom"],
+          [1, 3, "conjecture"],
+          [1, 4, "corollary"],
+          [1, 5, "definition"],
+          [1, 6, "example"],
+          [1, 7, "exercise"],
+          [2, 1, "假设"],
+          [2, 2, "公理"],
+          [2, 3, "猜想"],
+          [2, 4, "推论"],
+          [2, 5, "定义"],
+          [2, 6, "例"],
+          [2, 7, "练习"],
+          [3, 1, "lemma"],
+          [3, 2, "problem"],
+          [3, 3, "proof"],
+          [3, 4, "proposition"],
+          [3, 5, "remark"],
+          [3, 6, "solution"],
+          [3, 7, "theorem"],
+          [4, 1, "引理"],
+          [4, 2, "问题"],
+          [4, 3, "证明"],
+          [4, 4, "命题"],
+          [4, 5, "注"],
+          [4, 6, "解"],
+          [4, 7, "定理"]
+        ],
+        "box": [
+          148.33,
+          238.67,
+          535.0,
+          302.0
+        ]
+      }
+    ]
+  },
+  "distributions": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/njuthesis/njuthesis.pdf",
+    "sha256": "ebc88d71ed6de5db13a0b8d079b0a28feb138efbbd933e556f15eb288e52945a",
+    "page": 7,
+    "family": "numeric_symbols",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "caption": "表 2 TEX 软件发行版一览",
+        "rows": 4,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 2, "Windows"],
+          [1, 3, "macOS"],
+          [1, 4, "Linux"],
+          [2, 2, "•"],
+          [2, 4, "•"],
+          [3, 3, "•"],
+          [4, 2, "•"],
+          [4, 3, "•"],
+          [4, 4, "•"]
+        ],
+        "box": [
+          251.33,
+          171.67,
+          432.0,
+          246.0
+        ]
+      }
+    ]
+  },
+  "commands": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/lshort-chinese/lshort-zh-cn.pdf",
+    "sha256": "d4ddfad4f296168c9ac18270afa2838bdde088fe04c7d2da35a97c77b529ca05",
+    "page": 21,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20240407)",
+    "tables": [
+      {
+        "caption": "表 1.2: TEX 引擎、格式及其对应的编译命令。",
+        "rows": 6,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 2, "文档格式"],
+          [2, 2, "DVI"],
+          [2, 3, "tex"],
+          [2, 4, "N/A"],
+          [3, 2, "DVI"],
+          [3, 3, "etex"],
+          [3, 4, "latex"],
+          [4, 2, "PDF"],
+          [4, 3, "pdftex"],
+          [4, 4, "pdflatex"],
+          [5, 2, "PDF"],
+          [5, 3, "xetex"],
+          [5, 4, "xelatex"],
+          [6, 2, "PDF"],
+          [6, 3, "luatex"],
+          [6, 4, "lualatex"]
+        ],
+        "box": [
+          143.67,
+          109.0,
+          415.67,
+          203.67
+        ]
+      }
+    ]
+  },
+  "references": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/elegantbook/elegantbook-cn.pdf",
+    "sha256": "20722f8769e58310d05e4c4f972caa2231c2786dae933af76693a1769e7ea98b",
+    "page": 10,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "caption": "表 2.3: 定理类环境",
+        "rows": 8,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "环境名"],
+          [1, 2, "标签名"],
+          [1, 3, "前缀"],
+          [1, 4, "交叉引用"],
+          [2, 1, "definition"],
+          [2, 2, "label"],
+          [2, 3, "def"],
+          [2, 4, "\\ref{def:label}"],
+          [3, 1, "theorem"],
+          [3, 2, "label"],
+          [3, 3, "thm"],
+          [4, 1, "postulate"],
+          [4, 2, "label"],
+          [4, 3, "pos"],
+          [5, 1, "axiom"],
+          [5, 2, "label"],
+          [5, 3, "axi"],
+          [6, 1, "lemma"],
+          [6, 2, "label"],
+          [6, 3, "lem"],
+          [7, 1, "corollary"],
+          [7, 2, "label"],
+          [7, 3, "cor"],
+          [8, 1, "proposition"],
+          [8, 2, "label"],
+          [8, 3, "pro"],
+          [8, 4, "\\ref{pro:label}"]
+        ],
+        "box": [
+          186.67,
+          86.67,
+          408.67,
+          194.33
+        ]
+      }
+    ]
+  },
+  "margins": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/xmuthesis/xmuthesis.pdf",
+    "sha256": "ff663831937834689111f5d9cf39979443f954fd938f411cd3f16fb8a730a758",
+    "page": 4,
+    "family": "control",
+    "producer": "xdvipdfmx (20200315)",
+    "tables": []
+  },
+  "index": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/biblatex-gb7714-2015/biblatex-gb7714-2015.pdf",
+    "sha256": "2ee20ad58284751cf726fc10738de7f24f4cc779dd5ca5f11a3959a7c0196786",
+    "page": 5,
+    "family": "control",
+    "producer": "xdvipdfmx (20240305)",
+    "tables": []
+  },
+  "contents": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/xduthesis/examples/thesis-doctor.pdf",
+    "sha256": "2afc5b02b9ae7ce9357d11cd81a8c5809b521e879549f0075ec5aaedc2555b3c",
+    "page": 15,
+    "family": "control",
+    "producer": "XeTeX 0.99992",
+    "tables": []
+  },
+  "guide": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/seuthesis/seuthesis.pdf",
+    "sha256": "aa209efdf8be1084f0d25bbde709571be7f402810c7def34e1b5a0285f7d5de5",
+    "page": 21,
+    "family": "control",
+    "producer": "xdvipdfmx (0.7.8)",
+    "tables": []
+  }
+}

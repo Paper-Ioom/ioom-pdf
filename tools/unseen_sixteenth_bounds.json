@@ -1,0 +1,330 @@
+{
+  "coursework": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/thucoursework/thucoursework.pdf",
+    "sha256": "6cd357d41ccbc1b8ee863282d787f418bc87622887ed4db95dbc85e345adcb21",
+    "page": 3,
+    "family": "mixed",
+    "producer": "XeTeX 0.99999",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 8,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "文件（夹）"],
+          [1, 2, "功能描述"],
+          [2, 1, "thucoursework.dtx"],
+          [2, 2, "DocStrip 源文件（开发用）"],
+          [3, 1, "iihw.tex"],
+          [3, 2, "Xiangxiang 编写的使用模板的英文作业例子"],
+          [4, 1, "ithw.tex"],
+          [4, 2, "zhaofeng-shu33 编写的使用模板的中文作业例子"],
+          [5, 1, "Makefile"],
+          [5, 2, "Makefile"],
+          [6, 2, "latexmk 配置文件"],
+          [7, 1, "README.md"],
+          [7, 2, "Readme"],
+          [8, 1, "thucoursework.pdf"],
+          [8, 2, "用户手册（本文档）"]
+        ],
+        "box": [
+          162.67,
+          389.33,
+          506.0,
+          543.0
+        ]
+      }
+    ]
+  },
+  "choices": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/alterqcm/doc-aq-main.pdf",
+    "sha256": "79e64a9488a359c915d2540864f30b77ff60d8ae91a488a0d3542407fcc4b4a5",
+    "page": 13,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20210318)",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 2,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Questions"],
+          [1, 2, "Réponses"],
+          [2, 2, "□ At least one solution □ Exactly one solution □ At most one solution"]
+        ],
+        "box": [
+          59.33,
+          257.67,
+          536.0,
+          326.67
+        ]
+      },
+      {
+        "caption": "",
+        "rows": 2,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Fragen"],
+          [1, 2, "Antworten"],
+          [2, 2, "□ genau eine Lösung □ höchstens eine Lösung □ mindestens ein Lösung"]
+        ],
+        "box": [
+          59.33,
+          371.67,
+          536.0,
+          441.0
+        ]
+      },
+      {
+        "caption": "",
+        "rows": 4,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "问题"],
+          [1, 2, "答案"],
+          [2, 2, "❒ 正 ❒ 误"],
+          [3, 1, "2. 𝐹 函数的最大值为 2。"],
+          [3, 2, "❒ 正 ❒ 误"],
+          [4, 2, "❒ 正 ❒ 误"]
+        ],
+        "box": [
+          59.33,
+          467.33,
+          536.0,
+          585.33
+        ]
+      },
+      {
+        "caption": "",
+        "rows": 2,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "问题"],
+          [1, 2, "答案"],
+          [2, 1, "1. 问题"],
+          [2, 2, "□ 选择 1 □ 选择 2 □ 选择 3"]
+        ],
+        "box": [
+          59.33,
+          611.33,
+          536.0,
+          676.0
+        ]
+      }
+    ]
+  },
+  "watermarks": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/magicwatermark/doc/magicwatermark-cn.pdf",
+    "sha256": "162249072f34226e7f761c98de231d37ba0f0c947a4ac55e84cc7e0fbaadad80",
+    "page": 3,
+    "family": "mixed",
+    "producer": "xdvipdfmx (20240407)",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 6,
+        "cols": 3,
+        "colspans": [
+          [1, 1, 3]
+        ],
+        "checks": [
+          [1, 1, "pages 配置规则"],
+          [2, 1, "pages = {*}"],
+          [2, 2, "=>"],
+          [2, 3, "1, 2, 3, ..., 24"],
+          [3, 1, "pages = {odd}"],
+          [3, 2, "=>"],
+          [3, 3, "1, 3, 5, ..., 23"],
+          [4, 1, "pages = {1, 3, 5-10}"],
+          [4, 2, "=>"],
+          [4, 3, "1, 3, 5, 6, 7, ..., 10"],
+          [5, 1, "pages = {1-5, 8, 20-ii}"],
+          [5, 2, "=>"],
+          [5, 3, "1, 2, ..., 5, 8, 20, 21, ..., 23"],
+          [6, 1, "pages = {3X + 1}"],
+          [6, 2, "=>"],
+          [6, 3, "1, 4, 7, 10, ..., 22"]
+        ],
+        "box": [
+          71.33,
+          229.67,
+          540.67,
+          342.0
+        ]
+      }
+    ]
+  },
+  "packfiles": {
+    "path": "Applications/Xcode.app/Contents/Developer/usr/share/man/man5/gitformat-pack.5",
+    "sha256": "08ae1bbd7d6a60b7f28f379355480b579780a0d941100adf4d4a6e6df5cf468f",
+    "page": 13,
+    "family": "manual",
+    "producer": "mandoc",
+    "mandoc_sha256": "b51f4532b1437a6f7c48d565c4e64e0ce3dc99700c9b628eb5f929f20c085d84",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 4,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 2, "bitmap_pos"],
+          [1, 3, "bitmap_nr"],
+          [2, 1, "packfile \"a\""],
+          [2, 2, "0"],
+          [2, 3, "10"],
+          [3, 1, "packfile \"b\""],
+          [3, 2, "10"],
+          [3, 3, "15"],
+          [4, 1, "packfile \"c\""],
+          [4, 2, "25"],
+          [4, 3, "20"]
+        ],
+        "box": [
+          68.0,
+          372.67,
+          253.67,
+          548.0
+        ]
+      }
+    ]
+  },
+  "booleans": {
+    "path": "usr/share/man/man5/terminfo.5",
+    "sha256": "229b3f5cd16826ed0d9dddd1ee7b14f86f9893521738a6328f58b2487c40d836",
+    "page": 3,
+    "family": "manual",
+    "producer": "mandoc",
+    "mandoc_sha256": "2c2bddeca36fa31873a0c2211e946cc784e959ef22983707651a0e57beeab862",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 10,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Variable Booleans"],
+          [1, 2, "Cap-name"],
+          [1, 3, "TCap Code"],
+          [1, 4, "Description"],
+          [2, 1, "auto_left_margin"],
+          [2, 2, "bw"],
+          [2, 3, "bw"],
+          [2, 4, "cub1 wraps from column 0 to last column"],
+          [3, 1, "auto_right_margin"],
+          [3, 2, "am"],
+          [3, 3, "am"],
+          [3, 4, "terminal has automatic margins"],
+          [4, 1, "back_color_erase"],
+          [4, 2, "bce"],
+          [4, 3, "ut"],
+          [4, 4, "screen erased with background color"],
+          [5, 1, "can_change"],
+          [5, 2, "ccc"],
+          [5, 3, "cc"],
+          [5, 4, "terminal can re-define existing colors"],
+          [6, 1, "ceol_standout_glitch"],
+          [6, 2, "xhp"],
+          [6, 3, "xs"],
+          [6, 4, "standout not erased by overwriting (hp)"],
+          [7, 1, "col_addr_glitch"],
+          [7, 2, "xhpa"],
+          [7, 3, "YA"],
+          [7, 4, "only positive motion for hpa/mhpa caps"],
+          [8, 1, "cpi_changes_res"],
+          [8, 2, "cpix"],
+          [8, 3, "YF"],
+          [8, 4, "changing character pitch changes resolution"],
+          [9, 1, "cr_cancels_micro_mode"],
+          [9, 2, "crxm"],
+          [9, 3, "YB"],
+          [9, 4, "using cr turns off micro mode"],
+          [10, 1, "dest_tabs_magic_smso"],
+          [10, 2, "xt"],
+          [10, 3, "xt"],
+          [10, 4, "tabs destructive, magic so char (t1061)"]
+        ],
+        "box": [
+          191.67,
+          202.33,
+          424.67,
+          690.0
+        ]
+      }
+    ]
+  },
+  "sequences": {
+    "path": "usr/share/man/man1/infocmp.1m",
+    "sha256": "c26973bda91511ea4aed3859b5e4f8c286b598ad9830b85bf8b30cde7ce639b3",
+    "page": 5,
+    "family": "manual",
+    "producer": "mandoc",
+    "mandoc_sha256": "894df2b36fb86f2d1769510276997461657983eb5d969ed05eaf3582d5ba6239",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 10,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Action"],
+          [1, 2, "Meaning"],
+          [2, 1, "RIS"],
+          [2, 2, "full reset"],
+          [3, 1, "SC"],
+          [3, 2, "save cursor"],
+          [4, 1, "RC"],
+          [4, 2, "restore cursor"],
+          [5, 1, "LL"],
+          [5, 2, "home-down"],
+          [6, 1, "RSR"],
+          [6, 2, "reset scroll region"],
+          [7, 1, "DECSTR"],
+          [7, 2, "soft reset (VT320)"],
+          [8, 1, "S7C1T"],
+          [8, 2, "7-bit controls (VT220)"],
+          [9, 1, "ISO DEC G0"],
+          [9, 2, "enable DEC graphics for G0"],
+          [10, 1, "ISO UK G0"],
+          [10, 2, "enable UK chars for G0"]
+        ],
+        "box": [
+          220.67,
+          371.33,
+          437.33,
+          687.67
+        ]
+      }
+    ]
+  },
+  "poster": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/beamertheme-mirage/mirage-poster-zh.pdf",
+    "sha256": "a8e0e279cec0488d7c09b51915c650de0961dd52c1f1c5b6a849248cbc76115c",
+    "page": 1,
+    "family": "control",
+    "producer": "xdvipdfmx (20240407)",
+    "tables": []
+  },
+  "annotations": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/codebox/codebox.pdf",
+    "sha256": "d347429598006d7ed2fdcf27d20954344e797b9b7bad29835dfb586ecea71c43",
+    "page": 5,
+    "family": "control",
+    "producer": "xdvipdfmx (20210318)",
+    "tables": []
+  },
+  "patches": {
+    "path": "Applications/Xcode.app/Contents/Developer/usr/share/man/man1/git-diff.1",
+    "sha256": "ab904823755959c83e6655c50c22d162281bf613cd0b4def4ac5163b6a950b98",
+    "page": 23,
+    "family": "control",
+    "producer": "mandoc",
+    "mandoc_sha256": "c43f3e1ae5fa01efb5721dce9fe1f8ec2405887a86e1c7487a815695a638410f",
+    "tables": []
+  }
+}

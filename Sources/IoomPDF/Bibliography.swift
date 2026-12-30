@@ -364,7 +364,8 @@ enum Bibliography {
         for (sectionIndex, section) in sections.enumerated() where section.kind != .references {
             let article = articleIndices[sectionIndex]
             for (blockIndex, item) in (section.blocks ?? []).enumerated() {
-                guard item.block.kind == .paragraph, let text = item.block.text else { continue }
+                guard item.block.kind == .paragraph || item.block.kind == .figure,
+                      let text = item.block.text else { continue }
                 var matches: [(NSRange, [String])] = []
                 if let index = labels[article] {
                     for match in InformationText.matches(numberedCitation, in: text) {

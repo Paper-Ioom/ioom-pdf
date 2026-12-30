@@ -3,7 +3,7 @@ import Foundation
 
 private let operators: Set<Character> = Set("=∑∏∫√≈≤≥≠≪≫∝∂∇∥")
 private let notation: Set<Character> = Set("+−±∈⊂×∪∩")
-private let equationLabel = try! NSRegularExpression(pattern: #"\((\d{1,3}(?:\.\d+)*[a-z]?)\)$"#)
+private let equationLabel = try! NSRegularExpression(pattern: #"\(((?:[A-Z]\.?)?\d{1,3}(?:\.\d+)*[a-z]?)\)$"#)
 private let codeLineLabel = try! NSRegularExpression(pattern: #"^\d{1,3}:\s*"#)
 private let mathFunction = try! NSRegularExpression(pattern: #"\b(?:min|max|lim|argmin|argmax)\b|\p{L}\("#)
 private let functionAssignment = try! NSRegularExpression(
@@ -57,7 +57,7 @@ extension PageLayout {
     // the document title before display detection sees the first page.
     static func isNumberedExpression(_ text: String) -> Bool {
         guard text.hasSuffix(")"), containsOperator(text) || text.contains(where: notation.contains),
-              equationLabel.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil else {
+              equationNumber(text, allowingAppendix: true) != nil else {
             return false
         }
         return !text.split(whereSeparator: { !$0.isLetter }).contains {
@@ -72,18 +72,54 @@ extension PageLayout {
         return text.contains(where: operators.contains)
     }
 
-    static func equationNumber(_ text: String) -> String? {
+    static func equationNumber(_ text: String, allowingAppendix: Bool = false) -> String? {
         guard let match = equationLabel.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let range = Range(match.range(at: 1), in: text) else { return nil }
+        if text[range].first?.isUppercase == true {
+            // Appendix tags such as (B2a) and (A.1) must be separate tokens
+            // in the text layer. A function call like f(B2a) is not a tag.
+            guard allowingAppendix else { return nil }
+            let opening = text.index(before: range.lowerBound)
+            guard opening == text.startIndex || text[text.index(before: opening)].isWhitespace else { return nil }
+        }
         return String(text[range])
     }
 
+    // In line-numbered manuscripts PDFKit can concatenate a right-column
+    // tag and a line number from the other column. Only recover the tag if
+    // the actual glyphs at the right edge independently spell it out.
+    private func splitEquationTag(_ line: TextLine, gutter: CGFloat,
+                                  characters: (CGRect) -> [SpatialCharacter]) -> TextLine? {
+        let box = line.bounds
+        guard box.minX < gutter - 8, box.maxX > columns[1].midX, box.height < bodyHeight * 1.6,
+              line.text.utf8.count <= 24, let close = line.text.lastIndex(of: ")") else { return nil }
+        let trailing = line.text[line.text.index(after: close)...]
+        guard (1...5).contains(trailing.count), trailing.allSatisfy(\.isNumber),
+              let number = Self.equationNumber(String(line.text[...close]), allowingAppendix: true) else { return nil }
+        let token = "(\(number))"
+        let left = max(gutter + 8, box.maxX - CGFloat(token.count) * bodyHeight * 2)
+        let window = CGRect(x: left, y: box.minY - 1, width: box.maxX - left + bodyHeight, height: box.height + 2)
+        let glyphs = characters(window)
+        guard let opening = glyphs.first, let closing = glyphs.last,
+              glyphs.map(\.text).joined() == token else { return nil }
+        var tag = glyphs.dropLast().reduce(CGRect.null) { $0.union($1.bounds) }
+        // PDFKit may stretch the last parenthesis back toward the next
+        // column's first character. Its mate still has the printed width.
+        if closing.bounds.minX < tag.minX && closing.bounds.width > bodyHeight * 2 {
+            tag.size.width += opening.bounds.width
+        } else {
+            tag = tag.union(closing.bounds)
+        }
+        return TextLine(text: token, bounds: tag)
+    }
+
     func equations(outside visuals: [PaperBlock], scan: CGImage? = nil,
-                   marks: () -> PDFTableMarks? = { nil }) -> [PaperBlock] {
+                   marks: () -> PDFTableMarks? = { nil },
+                   characters: ((CGRect) -> [SpatialCharacter])? = nil) -> [PaperBlock] {
         var equations = scan.map { scannedEquations(in: $0, outside: visuals) }
             ?? outlinedEquations(outside: visuals, marks: marks)
         let occupied = visuals + equations
-        let text = sourceLines.filter { line in
+        var text = sourceLines.filter { line in
             // A centered folio below a low display can look like its final subscript.
             if line.bounds.midY > size.height * 0.90, Self.isFolio(line.text),
                abs(line.bounds.midX - size.width / 2) < bodyHeight * 1.5,
@@ -91,6 +127,11 @@ extension PageLayout {
             let center = CGPoint(x: line.bounds.midX, y: line.bounds.midY)
             return !occupied.contains { $0.bounds.contains(center) || $0.captionBounds?.contains(center) == true
                 || $0.noteBounds?.contains(center) == true }
+        }
+        if scan == nil, let split, let characters {
+            for i in text.indices where text[i].bounds.minX < split - 8 && text[i].bounds.maxX > split + 8 {
+                if let tag = splitEquationTag(text[i], gutter: split, characters: characters) { text[i] = tag }
+            }
         }
         let byColumn = Dictionary(grouping: text, by: { column(for: $0.bounds) })
         let page = CGRect(origin: .zero, size: size)
@@ -101,7 +142,7 @@ extension PageLayout {
             let textLane = column.map { columns[$0] } ?? fullWidth
             var labelled: [Int: String] = [:]
             for (index, line) in contents.enumerated() where line.text.hasSuffix(")") {
-                guard let number = Self.equationNumber(line.text) else { continue }
+                guard let number = Self.equationNumber(line.text, allowingAppendix: scan == nil) else { continue }
                 if scan != nil {
                     // A suffix in k(2), or repeated identical superscripts in
                     // the same row, does not identify a display equation.
@@ -132,7 +173,8 @@ extension PageLayout {
                 let legacy = !nativeOperator && nonASCII && value.contains(where: { "“ěď".contains($0) })
                     && marks()?.containsMathA(in: bounds) == true
                 let hasOperator = nativeOperator || legacy
-                if isProseBoundary(line, lane: lane, hasOperator: hasOperator, numbered: numbered, legacy: legacy) {
+                if isProseBoundary(line, lane: lane, hasOperator: hasOperator, numbered: numbered,
+                                   legacy: legacy, nonASCII: nonASCII) {
                     prose.append(line)
                 } else if numbered || hasOperator || value.count <= 64 {
                     // In some legacy math fonts a relation extracts as ¼.
@@ -225,17 +267,46 @@ extension PageLayout {
         return best.x
     }
 
-    private func isProseBoundary(_ line: TextLine, lane: Lane, hasOperator: Bool, numbered: Bool, legacy: Bool) -> Bool {
+    // At the margin two words, one meaningful, suffice for plain prose.
+    // Tagged lines and lines with an operator need three meaningful words.
+    private static func enoughMarginWords(_ words: Int, meaningful: Int, plain: Bool) -> Bool {
+        meaningful >= 3 || (plain && words >= 2 && meaningful >= 1)
+    }
+
+    // Stop at the first conclusive prefix, without splitting a whole prose line.
+    // Only use UTF-8 indices after the caller has ruled out non-ASCII text.
+    private static func isASCIIMarginProse(_ text: String, plain: Bool) -> Bool {
+        func letter(_ byte: UInt8) -> Bool { (97...122).contains(byte | 32) }
+        let bytes = text.utf8
+        var cursor = bytes.startIndex
+        var words = 0
+        var meaningful = 0
+        while let start = bytes[cursor...].firstIndex(where: letter) {
+            cursor = bytes[start...].firstIndex { !letter($0) } ?? bytes.endIndex
+            words += 1
+            if bytes.distance(from: start, to: cursor) >= 3, !mathWords.contains(text[start..<cursor].lowercased()) {
+                meaningful += 1
+            }
+            if enoughMarginWords(words, meaningful: meaningful, plain: plain) { return true }
+        }
+        return false
+    }
+
+    private func isProseBoundary(_ line: TextLine, lane: Lane, hasOperator: Bool, numbered: Bool,
+                                 legacy: Bool, nonASCII: Bool) -> Bool {
         let text = line.text
         let margin = abs(line.bounds.minX - lane.minX) < max(15, bodyHeight * 1.35)
+        if margin, !nonASCII, Self.isASCIIMarginProse(text, plain: !numbered && !hasOperator) { return true }
         if text.first?.isNumber == true, text.prefix(4).contains(":"),
            codeLineLabel.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil { return true }
         if Self.captionKind(text) != nil { return true }
         if !numbered, text.utf8.contains(UInt8(ascii: ")")), proseAfterParenthesis.firstMatch(
             in: text, range: NSRange(text.startIndex..., in: text)) != nil { return true }
         // Han prose may occupy a full line without a single word separator.
-        let han = text.unicodeScalars.lazy.filter(\.isHanIdeograph).prefix(8).count
-        if han >= 8 || (margin && han >= 2 && !numbered && !hasOperator) { return true }
+        if nonASCII {
+            let han = text.unicodeScalars.lazy.filter(\.isHanIdeograph).prefix(8).count
+            if han >= 8 || (margin && han >= 2 && !numbered && !hasOperator) { return true }
+        }
 
         let words = text.split { char in
             guard let byte = char.asciiValue else { return true }
@@ -264,10 +335,11 @@ extension PageLayout {
         // can look like four prose words, including on a detached tag line.
         if !margin, meaningful >= 3, text.contains(where: { "≪≫".contains($0) }) || numbered && text.contains("¼"),
            words.allSatisfy({ $0.count == 1 || ($0.count <= 4 && $0.last?.isUppercase == true) }) { return false }
-        if legacy, margin, meaningful >= 2 { return true }
-        if meaningful >= 3, !hasOperator || meaningful >= 4 || margin { return true }
-        // Preserve short wrapping tails, for example “formulated as”.
-        return margin && !hasOperator && !numbered && meaningful >= 1 && words.count >= 2
+        if margin {
+            if legacy, meaningful >= 2 { return true }
+            return Self.enoughMarginWords(words.count, meaningful: meaningful, plain: !numbered && !hasOperator)
+        }
+        return meaningful >= 3 && (!hasOperator || meaningful >= 4)
     }
 
     private func separateNumbered(_ fragments: [EquationFragment]) -> [[EquationFragment]] {
@@ -366,10 +438,9 @@ extension PageLayout {
     private func displayBounds(_ group: [EquationFragment], lane: Lane, prose: [TextLine],
                                page: CGRect, scan: CGImage?) -> CGRect? {
         let numbered = group.contains(where: \.numbered)
-        guard group.contains(where: \.hasOperator) || (numbered && group.contains(where: \.hasNotation))
-                || looksLikeIntegral(group) else {
-            return nil
-        }
+        let hasMath = group.contains(where: \.hasOperator) || (numbered && group.contains(where: \.hasNotation))
+            || looksLikeIntegral(group)
+        guard hasMath || (scan != nil && !numbered && group.count >= 3) else { return nil }
         var content = group.reduce(CGRect.null) { $0.union($1.bounds) }
         let centered = abs(content.midX - lane.midX) < lane.width * 0.28
         // A continuation starting with "=" can carry a second large
@@ -382,11 +453,20 @@ extension PageLayout {
             && abs(content.midX - lane.midX) < lane.width * 0.055
             && content.width > lane.width * 0.8 && content.width < lane.width * 1.06
             && (content.height <= bodyHeight * 5 || continuation)
-        // A tall OCR fragment may include a spurious word made from
-        // neighbouring symbols. Check the ink only for isolated, wide rows
-        // that the prose guard would otherwise reject.
         var offset = content.minX > lane.minX + lane.width * 0.08
-        if !numbered, !offset, spansColumn {
+        if !hasMath {
+            // Sparse OCR can miss every relation. Require two separate tall
+            // runs, each anchored by its own fraction bar on a shared row.
+            guard let scan, spansColumn, !offset, !group.contains(where: Self.hasProseWord),
+                  !prose.contains(where: { $0.bounds.intersects(content.insetBy(dx: 0, dy: -bodyHeight * 0.5)) })
+            else { return nil }
+            let runs = group.map(\.bounds).filter { $0.height >= bodyHeight * 2 }.sorted { $0.minX < $1.minX }
+            guard runs.count == 2, runs[0].maxX < runs[1].minX,
+                  abs(runs[0].midY - runs[1].midY) < bodyHeight * 0.5,
+                  hasAdjacentFractions(in: scan, bounds: content, anchors: (runs[0], runs[1])) else { return nil }
+            offset = true
+        } else if !numbered, !offset, spansColumn {
+            // A tall OCR fragment may include a spurious word made from neighbouring symbols.
             offset = !group.contains(where: Self.hasProseWord)
             if !offset, let scan, content.height >= bodyHeight * 2,
                group.contains(where: { $0.hasOperator && $0.bounds.height >= bodyHeight * 2 }),

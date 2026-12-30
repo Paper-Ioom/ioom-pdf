@@ -6,6 +6,7 @@ struct TableGrid {
     let rows: [CGFloat]
     /// Nil for a grid inferred from text alignment. Those column breaks apply to every row.
     let verticalRules: [PDFGridRules.Line]?
+    var horizontalRules: [PDFGridRules.Line] = []
 
     var bounds: CGRect {
         CGRect(x: columns[0], y: rows[0], width: columns.last! - columns[0], height: rows.last! - rows[0])
@@ -55,7 +56,7 @@ struct TableGrid {
                       rules.allSatisfy({ abs($0.span.lowerBound - xs[0]) <= 2
                                          && abs($0.span.upperBound - xs[1]) <= 2 }) else { return nil }
             }
-            return TableGrid(columns: xs, rows: ys, verticalRules: dividers)
+            return TableGrid(columns: xs, rows: ys, verticalRules: dividers, horizontalRules: rules)
         }.sorted {
             if $0.bounds.minY == $1.bounds.minY { return $0.bounds.minX < $1.bounds.minX }
             return $0.bounds.minY < $1.bounds.minY

@@ -65,6 +65,11 @@ def main():
     models.mkdir(parents=True, exist_ok=True)
     for filename, expected in HASHES.items():
         ensure_model(models / filename, expected)
+    # Graph specialization is optional. Use the worker's protobuf and ONNX
+    # runtime, and leave the portable decoder usable if verification fails.
+    prepare = Path(__file__).with_name("prepare_formula_decoder.py")
+    if subprocess.run([python, prepare]).returncode:
+        print("Could not prepare the fast decoder. Keeping the original model.", file=sys.stderr)
     print("Local formula OCR is ready.")
 
 

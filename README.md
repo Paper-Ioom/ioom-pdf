@@ -15,14 +15,15 @@
 <p align="center">
   <strong>A lightweight, on-device PDF engine for scholarly papers on macOS.</strong><br>
   Parse digital and scanned papers into structured JSON or Markdown.<br>
-  <a href="https://github.com/Paper-Ioom/ioom-pdf/tree/v0.3.9">v0.3.9</a> · <a href="#quick-start">Quick start</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#swift-integration">Swift integration</a>
+  <a href="https://github.com/Paper-Ioom/ioom-pdf/tree/v4.0">v4.0</a> · <a href="#quick-start">Quick start</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#swift-integration">Swift integration</a>
 </p>
 
 - **Native Swift core.** On supported pages, Core Graphics reads horizontal text, font metrics and image placements in one pass. This includes mixed fonts, mapped Greek symbols and small page-number overlays. If the encoding or layout is ambiguous, PDFKit reads the whole page. Vision runs locally on scans and can read titles from repeated bitmap charts.
 - **Paper structure.** Recover titles, authors, affiliations, abstracts, funding, sections, figures, tables, equations, pseudocode, and linked footnotes where the source supports them.
 - **Paper metadata.** Link authors to their printed addresses across columns and pages. Inspect article DOI and venue evidence, grant IDs, references and citation targets in JSON. [See the paper regression tests](#paper-regression).
 - **Source fidelity.** Export editable table cells and preserve detected spans, bold, and underlines. Show figure previews as SVG where supported, or request exact PDF crops.
-- **New in v0.3.9.** [Follow references in both directions](docs/scholarly-regression.md#read-references-in-a-client), including grouped citations and individual numbers in a multi-equation display. Export Markdown return links with `--backlinks`.
+- **New in v4.0.** [Recover sparse tables, grouped headers, appendix equations and pseudocode](docs/english-paper-regression.md). Extract wide figures and follow citations from figure captions.
+- **Linked references.** [Follow references in both directions](docs/scholarly-regression.md#read-references-in-a-client), including grouped citations and individual numbers in a multi-equation display. Export Markdown return links with `--backlinks`.
 - **Optional LaTeX.** Recognize inline, display and table-cell math locally. Recover [nested fractions, matrices and scripts](docs/scholarly-regression.md#complex-formulas-in-v03-dev) and [multi-line derivations](docs/scholarly-regression.md#expanded-formula-checks-in-v03-dev). Uncertain display formulas retain their source regions.
 
 ## Layout examples
@@ -47,7 +48,7 @@ The CLI draws these overlays on the PDF. Numbers show reading order, colors iden
 Requires macOS 13 or later and Swift 5.9 or later. Use the CLI and the optional Python worker from the same release.
 
 ```sh
-git clone --branch v0.3.9 https://github.com/Paper-Ioom/ioom-pdf.git
+git clone --branch v4.0 https://github.com/Paper-Ioom/ioom-pdf.git
 cd ioom-pdf
 swift build -c release
 .build/release/ioom-pdf paper.pdf
@@ -67,18 +68,29 @@ python3 tools/install_formula_ocr.py
 .build/release/ioom-pdf paper.pdf --latex -o paper-latex.json
 ```
 
-For image-only English pages, `--latex` can use a local Tesseract installation if Vision fails. The CLI looks for `/opt/homebrew/bin/tesseract` and `/usr/local/bin/tesseract`. Swift callers can set `ParseOptions.tesseractFallback` to a trusted executable URL. Use `--no-ocr` to skip both page recognizers. The scanner uses aligned equation numbers, isolated margin labels and ink geometry to locate displays. Uncertain results retain the source region in JSON and the image in Markdown. See the [scan and layout regression checks](docs/scholarly-regression.md#scanned-and-outlined-equations).
+For image-only pages the CLI tries Vision first, then the local Tesseract executable at `/opt/homebrew/bin/tesseract` or `/usr/local/bin/tesseract`. Use `--no-ocr` to disable recognition. To request full-page Chinese, pass `--ocr-language zh-Hans` or `--ocr-language zh-Hant`. For mixed documents add `--ocr-language en-US`. The Tesseract fallback looks for `chi_sim.traineddata`, `chi_tra.traineddata` and `eng.traineddata` respectively in the installation's shared data folder or the directory specified by `TESSDATA_PREFIX`. It never downloads models.
 
-Markdown assets are saved next to the file in a directory such as `paper-assets/`. The default figure path keeps supported vectors in SVG and source image resolution where it can reuse embedded images. Complex drawing operations can fall back to a PNG preview. LaTeX setup requires Python 3.11 or later and downloads model weights. Recognition runs locally after setup.
+In default mode the English fallback also checks printed Chinese table cells against local macOS fonts. This narrow recovery can work without Chinese training data. It does not recognize full paragraphs or handwriting. An explicit Chinese request with missing language data reports incomplete OCR in `ocrErrors`, even if some table labels are recovered. An explicit English-only request skips this step.
+
+For English OCR the CLI can reuse the matching Homebrew Tesseract 5 library across regions and pages, including on single-page PDFs. Use `--isolate-ocr` for a fresh process per read. Chinese models, custom executables and `TESSDATA_PREFIX` overrides keep the process path. Swift callers can set `ParseOptions.tesseractFallback` to a trusted executable URL and opt into in-process recognition with `ParseOptions.reuseTesseract = true`.
+
+The scanner uses aligned equation numbers, isolated margin labels and ink geometry to locate displays. Uncertain results retain the source region in JSON and the image in Markdown. See the [scan and layout regression checks](docs/scholarly-regression.md#scanned-and-outlined-equations).
+
+Markdown assets are saved next to the file in a directory such as `paper-assets/`. The default figure path keeps supported vectors in SVG and source image resolution where it can reuse embedded images. For complex drawing operations, automatic PNG previews account for the embedded image density, clipping and transforms. A page dominated by a scan can still be exported when OCR is disabled or returns no text. Use `--figure-format pdf` for a PDF crop or `--figure-format png --dpi 300` for a fixed PNG target. PNG rendering is bounded to about 12 megapixels and 8192 pixels per side. LaTeX setup requires Python 3.11 or later and downloads model weights. Recognition runs locally after setup.
+
+On the development branch, setup also prepares a verified CPU decoder cache (about 49 MiB). Existing installations can run `.build/math-ocr/venv/bin/python tools/prepare_formula_decoder.py` once, offline. The worker keeps using the original model if the cache is missing, stale or incompatible. See the [decoder measurements and scan checks](docs/decoder-optimization.md).
 
 | Option | Effect |
 | --- | --- |
 | `--format json\|markdown` | Pick an output format. A `.md` or `.markdown` path selects Markdown automatically. |
-| `--jobs N` | Set the maximum number of concurrent page readers. Automatic mode uses up to six readers and limits full-page OCR to at most four pages at a time. |
+| `--jobs N` | Set the maximum number of concurrent page readers. Automatic mode uses up to six readers and limits full-page OCR to four pages at a time, or two above 216 dpi. |
 | `--pdfkit-text` | Use PDFKit for all text layers. In Swift, set `ParseOptions(useDirectText: false)`. Use this mode to reproduce PDFKit's exact floating-point coordinates. |
 | `--no-ocr` / `--ocr-language TAG` | Disable both page and chart OCR or add a recognition language such as `en-US` or `zh-Hans`. |
+| `--isolate-ocr` | Keep the optional Tesseract fallback in separate processes. Vision remains the first choice. |
+| `--ocr-dpi N` | Request 144–600 dpi for full-page recognition, default 216. In Swift, set `ParseOptions.ocrDPI`. The renderer applies the same pixel bounds as for PNG. |
+| `--dpi N` | Set the Markdown PNG target, 72–600 dpi, default 216. Automatic figure and scan previews may use a higher density. |
 | `--text-only` | Skip visual block detection. |
-| `--figure-format auto\|pdf\|png` | Select Markdown figure assets. |
+| `--figure-format auto\|pdf\|png` | Select Markdown assets for figures and full-page scan previews. |
 | `--backlinks` | Include a return link to each mention in Markdown, including grouped citations. |
 | `--overwrite` | Replace an existing output file. |
 
@@ -94,9 +106,13 @@ The CLI and macOS apps use the same Swift library. `PaperDocument` exposes per-p
 
 ![Parsing flow from PDF metadata and native text or Vision OCR to classified blocks, reading order, article assembly, and export](docs/images/parsing-workflow.png)
 
-The engine samples page margins for recurring headers and footers, then reuses those lines during layout analysis. Within each vertical band it identifies columns, joins wrapped headings and orders the text. Table detection starts with captions, then checks grid lines and aligned cells for tables without captions. Assembly rejoins split paragraphs and resolves footnote and object references when their targets can be identified.
+The engine samples page margins for recurring headers and footers, then reuses those lines during layout analysis. Within each vertical band it identifies columns, joins wrapped headings and orders the text. Table detection starts with captions, then checks grid lines and aligned cells for tables without captions. For scanned tables, the engine combines grid lines, shaded headers and repeated numeric alignment. It checks local separators for merged cells, looks for repeated worksheet headings and isolates result tables from neighboring text columns. It corrects slight skew on confirmed grids and keeps the original crop for review. [Table and image verification](docs/visual-optimization.md) · [Complex tables and OCR costs](docs/complex-table-optimization.md) · [Scanned forms, paper results and multi-page benchmarks](docs/scan-table-regression.md) · [Sparse tables, panel grids and numeric accuracy](docs/scan-numeric-optimization.md) · [Scan memory, OCR latency and independent validation](docs/scan-cost-and-holdout.md) · [Scanned table layouts, new documents and resolution sensitivity](docs/scan-table-generalization.md) · [Table localization, held-out layouts and paired checks](docs/scan-table-localization.md) · [Wrapped rows, table boundaries and blind validation](docs/scan-record-inference.md) · [Row spans, targeted OCR and non-TeX validation](docs/scan-logical-rows.md) · [Table boundaries, grouped headers and Chinese holdouts](docs/scan-open-tables.md) · [Printed Chinese table OCR and independent checks](docs/scan-chinese-ocr.md)
+
+Assembly rejoins split paragraphs and resolves footnote and object references when their targets can be identified.
 
 ## Benchmarks
+
+The [English paper regression](docs/english-paper-regression.md) covers grouped and sparse tables, appendix equations, pseudocode, figure crops and caption citations. It includes a repeatable checker and lists missed layouts separately.
 
 ### Formula regression in v0.3.9
 
@@ -167,7 +183,7 @@ These spot checks cover ten reading anchors, twelve numeric cells and 1,987 norm
 
 ## Swift integration
 
-Add the repository as a Swift package in Xcode and link your app to the `IoomPDF` product. To pin the release in Package.swift, use `.package(url: "https://github.com/Paper-Ioom/ioom-pdf.git", revision: "v0.3.9")`.
+Add the repository as a Swift package in Xcode and link your app to the `IoomPDF` product. To pin the release in Package.swift, use `.package(url: "https://github.com/Paper-Ioom/ioom-pdf.git", revision: "v4.0")`.
 
 ```swift
 import Foundation
@@ -196,12 +212,16 @@ The decoder reads article schema version 1. It checks the version, page count, p
 | --- | --- |
 | `pdfMetadata`, `frontMatter` | Embedded PDF metadata and detected article metadata such as author names, affiliations, DOI, abstract, and keywords. |
 | `information` | Publication facts, bibliography entries and citations, disclosures, research resources, and grants with source evidence. |
-| `referenceGraph` | Optional [bidirectional references](docs/scholarly-regression.md) between prose and equations, figures, tables, algorithms and bibliography entries. |
+| `referenceGraph` | Optional [bidirectional references](docs/scholarly-regression.md) from prose to equations, figures, tables, algorithms and bibliography entries, plus citations from figure captions to bibliography entries. |
 | `sections` | Ordered headings and blocks with source regions. Visual blocks can include captions, table cells, or structured algorithm lines. |
 | `funding`, `publicationSidebar` | Funding statements, award identifiers, and publication sidebar text. |
 | `footnotes`, `footnoteLinks`, `margins` | Footnote definitions and backlinks, headers, footers, and page numbers. |
 | `pages`, `ocrErrors` | Page dimensions, OCR status, reading bands, gutter positions, and per-page OCR errors. |
 | `formulas` | Optional LaTeX with display equation numbers, source positions and UTF-16 ranges for inline and [table cell formulas](docs/kfed-regression.md#schema-1-table-math). |
+
+In a structured table, each cell's `columnSpan` gives its width. The optional `rowSpan` is omitted for ordinary cells. A value of two or more starts a vertical merge. A zero marks an empty continuation below it. Skip continuations when rendering HTML and keep their positions when indexing `tableRows`. The flattened rows remain rectangular.
+
+When a scanned table contains multiple grids under a single caption, check `block.tablePanels` first. Each panel has a `label`, `caption`, `captionBounds`, `bounds` and an independent `table`. The parent retains its caption and full source region. It omits `table` and `tableRows` because the panels can have different column counts. This optional field uses the same schema version and page coordinates as ordinary tables.
 
 For a display equation, use `sections[].blocks[].block.equationBodyBounds` to select the expression when a detached number can be separated. Fall back to `region.bounds` when this optional field is absent. Use the complete region for source previews and backlinks. Both rectangles use the upright page coordinate system. See the [v0.3 formula evaluation and performance notes](docs/equation-optimization.md).
 

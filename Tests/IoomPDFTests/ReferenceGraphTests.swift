@@ -40,6 +40,18 @@ final class ReferenceGraphTests: XCTestCase {
         XCTAssertEqual(sections[0].blocks?[1].identifier, "equation-1")
     }
 
+    func testAppendixEquationMentionsRespectPrintedPrefixes() throws {
+        let text = "Eq. A.1, see (B1). Eqs. (B2a), (B2b), and (B2c). Eq. (A1) is missing."
+        var sections = [section([item(text), item("", .equation, tags: ["A.1", "B1"]),
+                                 item("", .equation, tags: ["B2a", "B2b", "B2c"])])]
+        let graph = try XCTUnwrap(PaperReferenceGraph.resolve(&sections, information: nil))
+        let links = graph.references(fromSection: 0, block: 0)
+        XCTAssertEqual(links.map { (text as NSString).substring(with: $0.range) },
+                       ["Eq. A.1", "(B1)", "Eqs. (B2a), (B2b), and (B2c)"])
+        XCTAssertEqual(links.map(\.targets), [["equation-a.1"], ["equation-b1"],
+                                             ["equation-b2a", "equation-b2b", "equation-b2c"]])
+    }
+
     func testArticleIsolationAmbiguityAndAbsentLabels() throws {
         let figure = item("Figure 1", .figure, id: "figure-1")
         var sections = [
@@ -82,6 +94,21 @@ final class ReferenceGraphTests: XCTestCase {
         var sections = [section([item(text), item("Figure 4.1", .figure, id: "figure-4.1")])]
         let graph = try XCTUnwrap(PaperReferenceGraph.resolve(&sections, information: nil))
         XCTAssertEqual(graph.mentions.map { (text as NSString).substring(with: $0.range) }, ["Figure 4.1"])
+    }
+
+    func testFigureCaptionCitationsKeepOffsetsAndExcludeSelfLinks() throws {
+        let caption = "Figure 1. 🧭 Results from [1, 2] compared to [2]."
+        var sections = [
+            section([item(caption, .figure, id: "figure-1")]),
+            section([item("[1] Lee, T. First study, 2018.", y: 200),
+                     item("[2] Wei, T. Second study, 2019.", y: 220)], refs: true)
+        ]
+        let info = PaperInformation(front: nil, metadata: nil, sections: sections, sidebar: [], footnotes: [],
+                                    margins: [], funding: [], pageSizes: [CGSize(width: 600, height: 800)])
+        let graph = try XCTUnwrap(PaperReferenceGraph.resolve(&sections, information: info))
+        XCTAssertEqual(graph.mentions.map { (caption as NSString).substring(with: $0.range) }, ["[1, 2]", "[2]"])
+        XCTAssertEqual(graph.references(to: "bib-2").count, 2)
+        XCTAssertTrue(graph.references(to: "figure-1").isEmpty)
     }
 
     func testNumberedGroupLinksToEveryEntry() throws {

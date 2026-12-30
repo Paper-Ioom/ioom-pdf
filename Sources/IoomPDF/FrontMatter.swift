@@ -166,6 +166,15 @@ extension PageLayout {
             if titleRows.count < 2 { titleRows.removeAll() }
         }
 
+        // A tall OCR line inside a dictionary can look like a centered
+        // title. Keep it in the layout when the preceding detached caption
+        // and the aligned fields below it have already been verified.
+        if scanned, abstractIndex == nil, titleRows.count == 1, let first = titleRows.first,
+           lines[first].bounds.height < 1.7 * bodyHeight,
+           top.prefix(while: { $0 < first }).contains(where: {
+               lines[first].bounds.midY - lines[$0].bounds.midY < 12 * bodyHeight && scannedTableTitle(at: $0)
+           }) { titleRows.removeAll() }
+
         var byline = Byline()
         var inlineAffiliations: [Int] = []
         var inlineCorrespondence: Int?

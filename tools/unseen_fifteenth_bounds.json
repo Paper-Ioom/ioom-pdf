@@ -1,0 +1,876 @@
+{
+  "entries": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/bibtex/gbt7714/gbt7714.pdf",
+    "sha256": "644ca3519af903437e6ea2a9bbd2f645064297c6b8bdf676485323c700fa14b8",
+    "page": 4,
+    "family": "captioned",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "caption": "表 1: 全部文献类型",
+        "rows": 19,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "文献类型"],
+          [1, 2, "标识代码"],
+          [1, 3, "Entry Type"],
+          [2, 1, "普通图书"],
+          [2, 2, "M"],
+          [2, 3, "book"],
+          [3, 1, "图书的析出文献"],
+          [3, 2, "M"],
+          [3, 3, "incollection"],
+          [4, 1, "会议录"],
+          [4, 2, "C"],
+          [4, 3, "proceedings"],
+          [5, 1, "会议录的析出文献"],
+          [5, 2, "C"],
+          [5, 3, "inproceedings 或 conference"],
+          [6, 1, "汇编"],
+          [6, 2, "G"],
+          [6, 3, "collection*"],
+          [7, 1, "报纸"],
+          [7, 2, "N"],
+          [7, 3, "newspaper*"],
+          [8, 1, "期刊的析出文献"],
+          [8, 2, "J"],
+          [8, 3, "article"],
+          [9, 1, "学位论文"],
+          [9, 2, "D"],
+          [9, 3, "mastersthesis 或 phdthesis"],
+          [10, 1, "报告"],
+          [10, 2, "R"],
+          [10, 3, "techreport"],
+          [11, 1, "标准"],
+          [11, 2, "S"],
+          [11, 3, "standard*"],
+          [12, 1, "专利"],
+          [12, 2, "P"],
+          [12, 3, "patent*"],
+          [13, 1, "数据库"],
+          [13, 2, "DB"],
+          [13, 3, "database*"],
+          [14, 1, "计算机程序"],
+          [14, 2, "CP"],
+          [14, 3, "software*"],
+          [15, 1, "电子公告"],
+          [15, 2, "EB"],
+          [15, 3, "online*"],
+          [16, 1, "档案"],
+          [16, 2, "A"],
+          [16, 3, "archive*"],
+          [17, 1, "舆图"],
+          [17, 2, "CM"],
+          [17, 3, "map*"],
+          [18, 1, "数据集"],
+          [18, 2, "DS"],
+          [18, 3, "dataset*"],
+          [19, 1, "其他"],
+          [19, 2, "Z"],
+          [19, 3, "misc"]
+        ],
+        "box": [
+          213.0,
+          152.0,
+          460.0,
+          430.33
+        ]
+      }
+    ]
+  },
+  "triplicate": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/context/third/context-notes-zh-cn/context-notes-zh-cn.pdf",
+    "sha256": "0d83c01a4f12dd34dbf88cc19f839f1f9d66150a33e9bcf73a0eeb6555585755",
+    "page": 43,
+    "family": "uncaptioned",
+    "producer": "LuaMetaTeX",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 3,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "甲"],
+          [1, 2, "乙"],
+          [1, 3, "丙"],
+          [2, 1, "一"],
+          [2, 2, "二"],
+          [2, 3, "三"],
+          [3, 1, "one"],
+          [3, 2, "two"],
+          [3, 3, "three"]
+        ],
+        "box": [
+          430.33,
+          147.0,
+          510.33,
+          207.33
+        ]
+      },
+      {
+        "caption": "",
+        "rows": 3,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "甲"],
+          [1, 2, "乙"],
+          [1, 3, "丙"],
+          [2, 1, "一"],
+          [2, 2, "二"],
+          [2, 3, "三"],
+          [3, 1, "one"],
+          [3, 2, "two"],
+          [3, 3, "three"]
+        ],
+        "box": [
+          430.33,
+          331.33,
+          510.33,
+          392.67
+        ]
+      },
+      {
+        "caption": "",
+        "rows": 3,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "甲"],
+          [1, 2, "乙"],
+          [1, 3, "丙"],
+          [2, 1, "一"],
+          [2, 2, "二"],
+          [2, 3, "三"],
+          [3, 1, "one"],
+          [3, 2, "two"],
+          [3, 3, "three"]
+        ],
+        "box": [
+          430.33,
+          604.0,
+          510.33,
+          663.0
+        ]
+      }
+    ]
+  },
+  "traditional": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/cjk/doc/pdf/READMEb5.pdf",
+    "sha256": "f2572af9577a930ce51746828570cc4732bd19bacaec093b082e462e0a3c40db",
+    "page": 9,
+    "family": "mixed_captions",
+    "producer": "dvipdfmx (20210318)",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 6,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "CJK"],
+          [1, 3, "意指使用字的大小與 latex 編譯的一致。"],
+          [2, 1, "sCJK"],
+          [2, 3, "同上，但取字有誤時不警告（silent）。"],
+          [3, 1, "CJKfixed"],
+          [3, 3, "若需求的字大小在定義的範圍內，一律使用指定的字。"],
+          [4, 1, "sCJKfixed"],
+          [4, 3, "同上，但 keep silent。"],
+          [5, 1, "CJKsub"],
+          [5, 3, "以另一類字型替代。"],
+          [6, 1, "CJKssub"],
+          [6, 3, "同上，但 keep silent。"]
+        ],
+        "box": [
+          108.67,
+          283.67,
+          516.33,
+          383.33
+        ]
+      },
+      {
+        "caption": "表 1: TEX 相關軟體與使用 CJK 字型間之關係。",
+        "rows": 6,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "輸出軟體"],
+          [1, 2, "功能"],
+          [1, 3, "CJK PK 字型"],
+          [1, 4, "CJK PS 字型"],
+          [2, 1, "xdvi"],
+          [2, 2, "預視"],
+          [3, 1, "dvisvga"],
+          [3, 2, "預視"],
+          [3, 4, "×"],
+          [4, 2, "輸出至檔案或印表機"],
+          [5, 1, "dvihp"],
+          [5, 2, "輸出至檔案或印表機"],
+          [5, 4, "×"],
+          [6, 1, "gs"],
+          [6, 2, "預視及輸出"],
+          [6, 3, "×"]
+        ],
+        "box": [
+          79.0,
+          581.0,
+          515.33,
+          700.33
+        ]
+      }
+    ]
+  },
+  "punctstyles": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/cjkpunct/CJKpunct.pdf",
+    "sha256": "4a91840c1e3b11017a38e0a5fd8f96e2a83a3069eefcf63f4a3704a0c4079ad2",
+    "page": 1,
+    "family": "uncaptioned",
+    "producer": "dvipdfm",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 7,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "punct style"],
+          [2, 1, "banjiao"],
+          [2, 2, "半角式"],
+          [3, 1, "quanjiao"],
+          [3, 2, "全角式"],
+          [4, 1, "kaiming"],
+          [4, 2, "开明式"],
+          [5, 1, "hangmobanjiao"],
+          [5, 2, "行末半角式"],
+          [6, 1, "CCT"],
+          [6, 2, "CCT 格式"],
+          [7, 1, "plain"],
+          [7, 2, "CJK 缺省格式"]
+        ],
+        "box": [
+          101.67,
+          506.33,
+          266.0,
+          603.67
+        ]
+      }
+    ]
+  },
+  "sources": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/cquthesis/cquthesis.pdf",
+    "sha256": "f3614b8721cd7392d239d176e5b3cb606ddc0529597af08ce912091eabe74887",
+    "page": 5,
+    "family": "uncaptioned",
+    "producer": "MiKTeX-xdvipdfmx (20190522)",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 18,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "文件（夹）"],
+          [1, 2, "功能描述"],
+          [2, 1, "cquthesis.ins"],
+          [2, 2, "DocStrip 驱动文件（用于安装或更新）"],
+          [3, 1, "cquthesis.dtx"],
+          [3, 2, "DocStrip 源文件（用于安装或更新）"],
+          [4, 1, "makefile"],
+          [4, 2, "GNU make 配置文件（Mac 和 Linux）"],
+          [5, 1, "makewin.bat"],
+          [5, 2, "Windows 版 make"],
+          [6, 1, "cquthesis.cls"],
+          [7, 1, "cquthesis.cfg"],
+          [7, 2, "模板配置文件"],
+          [8, 1, "cqunumerical.bst"],
+          [8, 2, "参考文献样式文件"],
+          [9, 1, "cquthesis.cwl"],
+          [9, 2, "代码着色和自动补全配置文件"],
+          [10, 1, "main.tex"],
+          [10, 2, "示例文档主文件"],
+          [11, 1, "contents/"],
+          [11, 2, "示例文档章节具体内容"],
+          [12, 1, "figures/"],
+          [12, 2, "示例文档图片路径"],
+          [13, 1, "ref/"],
+          [13, 2, "示例文档参考文献目录"],
+          [14, 1, "toolkit/"],
+          [14, 2, "额外的写作工具箱"],
+          [15, 1, "cquthesis.sty"],
+          [15, 2, "为示例文档加载其它宏包"],
+          [16, 1, "README-English"],
+          [16, 2, "英文安装提示，推荐中高阶用户阅读"],
+          [17, 1, "README.md"],
+          [17, 2, "Readme"],
+          [18, 1, "cquthesis.pdf"],
+          [18, 2, "用户手册（本文档）"]
+        ],
+        "box": [
+          166.0,
+          200.33,
+          502.67,
+          523.0
+        ]
+      }
+    ]
+  },
+  "modules": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/easybook/easybook.pdf",
+    "sha256": "e7fd948501ce504700f1df43540946b8797d113d7d547f91064bffd696112131",
+    "page": 5,
+    "family": "captioned",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "caption": "表 2 英文字体预设方案",
+        "rows": 7,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 2, "正文字体"],
+          [1, 3, "无衬线字体"],
+          [1, 4, "等宽字体"],
+          [2, 1, "noto"],
+          [2, 2, "Noto Serif"],
+          [2, 3, "Noto Sans"],
+          [2, 4, "Noto Sans Mono"],
+          [3, 1, "times"],
+          [3, 2, "XITS"],
+          [3, 3, "TG Heros"],
+          [3, 4, "TG Cursor"],
+          [4, 1, "times*"],
+          [4, 2, "Times New Roman"],
+          [4, 3, "Arial"],
+          [4, 4, "Courier New"],
+          [5, 1, "ebgaramond"],
+          [5, 2, "EB Garamond"],
+          [5, 3, "Libertinus Sans"],
+          [5, 4, "LM Mono"],
+          [6, 1, "palatino"],
+          [6, 2, "TG Pagella"],
+          [6, 3, "Libertinus Sans"],
+          [6, 4, "LM Mono"],
+          [7, 1, "libertine"],
+          [7, 2, "Libertinus Serif"],
+          [7, 3, "Libertinus Sans"],
+          [7, 4, "LM Mono"]
+        ],
+        "box": [
+          137.33,
+          129.67,
+          458.0,
+          275.0
+        ]
+      },
+      {
+        "caption": "表 3 模块功能和名称清单",
+        "rows": 4,
+        "cols": 5,
+        "colspans": [],
+        "checks": [
+          [1, 1, "工具"],
+          [1, 2, "部件字体"],
+          [1, 3, "间距"],
+          [1, 4, "超链接"],
+          [1, 5, "参考文献"],
+          [2, 1, "tools"],
+          [2, 2, "font"],
+          [2, 3, "space"],
+          [2, 4, "ref"],
+          [2, 5, "bib"],
+          [3, 1, "定理"],
+          [3, 2, "页面尺寸"],
+          [3, 3, "页眉页脚"],
+          [3, 4, "目录"],
+          [3, 5, "图表题注"],
+          [4, 1, "thmt"],
+          [4, 2, "geo"],
+          [4, 3, "hdr"],
+          [4, 4, "toc"],
+          [4, 5, "cap"]
+        ],
+        "box": [
+          175.0,
+          665.33,
+          420.33,
+          749.67
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/hitszbeamer/hitszbeamer.pdf",
+    "sha256": "f119fa6265fba092223ca0e8547a572e5878483a061f2d712df75820d1ffd3d0",
+    "page": 3,
+    "family": "uncaptioned",
+    "producer": "xdvipdfmx (20191114)",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 10,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "文件（夹）"],
+          [1, 2, "功能描述"],
+          [2, 1, "hitszbeamer.dtx"],
+          [2, 2, "主题宏包、说明文档以及主题驱动文件的混排文件"],
+          [3, 1, "main.tex"],
+          [3, 2, "主题测试文档"],
+          [4, 1, "figures/"],
+          [4, 2, "主题相关矢量图存储文件夹"],
+          [5, 1, "makedoc.bat"],
+          [5, 2, "生成主题与用户手册脚本"],
+          [6, 1, "makebeamer.bat"],
+          [6, 2, "编译测试样例脚本"],
+          [7, 1, "makeclean.bat"],
+          [7, 2, "清理编译过程中间文件脚本"],
+          [8, 1, "makecleanall.bat"],
+          [8, 2, "清理编译过程中间文件与样式文件脚本"],
+          [9, 1, "Makefile"],
+          [9, 2, "Linux & Mac OS 脚本"],
+          [10, 1, "hitszbeamer.pdf"],
+          [10, 2, "用户手册（本文档）"]
+        ],
+        "box": [
+          155.33,
+          431.0,
+          485.0,
+          623.33
+        ]
+      }
+    ]
+  },
+  "spacing": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/jnuexam/jnuexam.pdf",
+    "sha256": "3425eebd3744b973106951dff2fdeb09f64484a1d84630d753157d8110118279",
+    "page": 24,
+    "family": "uncaptioned",
+    "producer": "MiKTeX-dvipdfmx (20240407)",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 4,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "\\smallskip"],
+          [1, 2, "竖直小空白"],
+          [2, 1, "\\medskip"],
+          [2, 2, "竖直中空白"],
+          [3, 1, "\\bigskip"],
+          [3, 2, "竖直大空白"],
+          [4, 1, "\\vfill"],
+          [4, 2, "竖直填充"]
+        ],
+        "box": [
+          22.67,
+          88.33,
+          340.33,
+          165.67
+        ]
+      }
+    ]
+  },
+  "proposal": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/mynsfc/my-proposal.pdf",
+    "sha256": "b8a25eb69de1ce304d176f61a5940e8f850a97b38b9526fcf69bcfc2a06ce7f5",
+    "page": 1,
+    "family": "captioned",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "caption": "表 1: 表格标题",
+        "rows": 2,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "表头"],
+          [1, 2, "表头"],
+          [1, 3, "表头"],
+          [2, 1, "内容"],
+          [2, 2, "内容"],
+          [2, 3, "内容"]
+        ],
+        "box": [
+          243.67,
+          523.0,
+          351.67,
+          566.67
+        ]
+      }
+    ]
+  },
+  "departments": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/njuvisual/njuvisual.pdf",
+    "sha256": "2c64a26b050f93bbfd2934d6ea3c2202023371ded501058a39f19e99d600eb32",
+    "page": 4,
+    "family": "captioned",
+    "producer": "xdvipdfmx (20211117)",
+    "tables": [
+      {
+        "caption": "表 2 收录院系列表",
+        "rows": 7,
+        "cols": 5,
+        "colspans": [],
+        "checks": [
+          [1, 1, "名称"],
+          [1, 2, "选项名称"],
+          [1, 3, "emblem"],
+          [1, 4, "name"],
+          [1, 5, "name*"],
+          [2, 1, "人工智能学院"],
+          [2, 2, "ai"],
+          [3, 1, "计算机科学与技术系"],
+          [3, 2, "cs"],
+          [4, 1, "匡亚明学院"],
+          [4, 2, "dii"],
+          [5, 1, "现代工程与应用科学学院"],
+          [5, 2, "eng"],
+          [6, 1, "物理学院"],
+          [6, 2, "physics"],
+          [7, 1, "软件学院"],
+          [7, 2, "software"]
+        ],
+        "box": [
+          204.33,
+          91.0,
+          479.0,
+          215.67
+        ]
+      }
+    ]
+  },
+  "palette": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/qyxf-book/qyxf-book-doc.pdf",
+    "sha256": "cce3aec57449c26d39a3ab057f37f5cb0eae1709660fd16342d0245d4772eab7",
+    "page": 10,
+    "family": "captioned",
+    "producer": "xdvipdfmx (20200315)",
+    "tables": [
+      {
+        "caption": "表 1.1 配色方案接口表",
+        "rows": 22,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "条目"],
+          [1, 2, "接口宏"],
+          [1, 3, "basic 方案默认值"],
+          [1, 4, "备注"],
+          [2, 1, "标题文字"],
+          [2, 2, "\\TitleColor"],
+          [2, 3, "black"],
+          [3, 1, "列表标记"],
+          [3, 2, "\\ListColor"],
+          [3, 3, "black"],
+          [4, 1, "图表标题文字"],
+          [4, 2, "\\CaptionColor"],
+          [4, 3, "black"],
+          [5, 1, "链接文字"],
+          [5, 2, "\\LinkColor"],
+          [5, 3, "black"],
+          [6, 1, "杂项文字"],
+          [6, 2, "\\MiscColor"],
+          [6, 3, "black"],
+          [6, 4, "页码、引用标记、引导标记等"],
+          [7, 1, "盒子背景"],
+          [7, 2, "\\BoxBackground"],
+          [7, 3, "white"],
+          [7, 4, "tcolorbox 环境默认定义，下同"],
+          [8, 1, "盒子边框"],
+          [8, 2, "\\BoxFrame"],
+          [8, 3, "black!75"],
+          [9, 1, "盒子标题文字"],
+          [9, 2, "\\BoxTitleColor"],
+          [9, 3, "white"],
+          [10, 1, "盒子标题背景"],
+          [10, 2, "\\BoxTitleBackground"],
+          [10, 3, "black!50"],
+          [11, 1, "盒子文字"],
+          [11, 2, "\\BoxColor"],
+          [11, 3, "black"],
+          [12, 1, "警告盒子背景"],
+          [12, 2, "\\AlertBackground"],
+          [12, 3, "white"],
+          [12, 4, "对 alert 环境定义，下同"],
+          [13, 1, "警告盒子文字"],
+          [13, 2, "\\AlertColor"],
+          [13, 3, "black"],
+          [14, 1, "警告盒子边框"],
+          [14, 2, "\\AlertFrame"],
+          [14, 3, "black"],
+          [15, 1, "警告盒子标题背景"],
+          [15, 2, "\\AlertTitleBackground"],
+          [15, 3, "black"],
+          [16, 1, "警告盒子标题文字"],
+          [16, 2, "\\AlertTitleColor"],
+          [16, 3, "white"],
+          [17, 1, "定义环境背景"],
+          [17, 2, "\\DefineBackground"],
+          [17, 3, "white"],
+          [17, 4, "对 define 环境定义，下同"],
+          [18, 1, "定义环境边框"],
+          [18, 2, "\\DefineFrame"],
+          [18, 3, "black!40"],
+          [19, 1, "定义环境文字"],
+          [19, 2, "\\DefineColor"],
+          [19, 3, "black"],
+          [20, 1, "定理环境背景"],
+          [20, 2, "\\TheoremBackground"],
+          [20, 3, "black!10"],
+          [20, 4, "对各定理类环境定义，下同"],
+          [21, 1, "定理环境边框"],
+          [21, 2, "\\TheoremFrame"],
+          [21, 3, "black!80"],
+          [22, 1, "定理环境文字"],
+          [22, 2, "\\TheoremColor"],
+          [22, 3, "black"]
+        ],
+        "box": [
+          86.33,
+          175.0,
+          412.67,
+          558.33
+        ]
+      }
+    ]
+  },
+  "publishing": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/texproposal/figures/TeX-Word-Diff.pdf",
+    "sha256": "c67948c3c66a5c99fded9be14ec758578a6625b5e7e90e5480ae2d8f1e6a40f5",
+    "page": 1,
+    "family": "uncaptioned",
+    "producer": "Microsoft® PowerPoint® 2016",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 5,
+        "cols": 6,
+        "colspans": [
+          [1, 2, 3],
+          [1, 5, 2]
+        ],
+        "checks": [
+          [1, 1, "业务范畴"],
+          [1, 2, "桌面出版"],
+          [1, 5, "商业出版"],
+          [2, 1, "排版规模"],
+          [2, 2, "短文"],
+          [2, 3, "文章"],
+          [2, 4, "长文"],
+          [2, 5, "书籍"],
+          [2, 6, "复杂的书籍"],
+          [3, 1, "MS Word"],
+          [4, 1, "TeX"],
+          [5, 1, "要求"],
+          [5, 2, "标题、字体、换行、断句、自然段、文字颜色、插图、特殊符号等"],
+          [5, 3, "在短文的基础上：标题层次、制表、科学公式、页眉页脚、脚注、页码等"],
+          [5, 4, "在文章的基础上：题注表注、自动编号、目录、参考文献等"],
+          [5, 5, "在长文的基础上：索引、术语表、边注、元素尺寸和位置的精确控制等"],
+          [5, 6, "在书本的基础上：程序代码着色、条件式排版等"]
+        ],
+        "box": [
+          0.0,
+          287.67,
+          960.0,
+          540.0
+        ]
+      }
+    ]
+  },
+  "codes": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/plain/impatient-cn/cnbook.pdf",
+    "sha256": "5877680a44330d3c7b820247a4e48732d0d5612a1422034bf6174f461743b833",
+    "page": 79,
+    "family": "uncaptioned",
+    "producer": "MiKTeX-xdvipdfmx (0.7.9)",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 17,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "编码"],
+          [1, 2, "意义"],
+          [1, 3, "字符"],
+          [2, 1, "0"],
+          [2, 2, "转义符"],
+          [2, 3, "\\"],
+          [3, 1, "1"],
+          [3, 2, "编组开始符"],
+          [3, 3, "{"],
+          [4, 1, "2"],
+          [4, 2, "编组结束符"],
+          [4, 3, "}"],
+          [5, 1, "3"],
+          [5, 2, "数学环境符"],
+          [5, 3, "$"],
+          [6, 1, "4"],
+          [6, 2, "阵列制表符"],
+          [6, 3, "&"],
+          [7, 1, "5"],
+          [7, 2, "行结束符"],
+          [8, 1, "6"],
+          [8, 2, "宏参数符"],
+          [8, 3, "#"],
+          [9, 1, "7"],
+          [9, 2, "上标符"],
+          [10, 1, "8"],
+          [10, 2, "下标符"],
+          [11, 1, "9"],
+          [11, 2, "可忽略符"],
+          [12, 1, "10"],
+          [12, 2, "空格符"],
+          [13, 1, "11"],
+          [13, 2, "字母符"],
+          [14, 1, "12"],
+          [14, 2, "其他字符"],
+          [14, 3, "（不属于其他类别的字符）"],
+          [15, 1, "13"],
+          [15, 2, "活动字符"],
+          [16, 1, "14"],
+          [16, 2, "注释符"],
+          [16, 3, "%"],
+          [17, 1, "15"],
+          [17, 2, "无效字符"]
+        ],
+        "box": [
+          128.33,
+          194.0,
+          383.67,
+          429.33
+        ]
+      }
+    ]
+  },
+  "quadratic": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/xelatex/bhcexam/examples/example_student_paper.pdf",
+    "sha256": "71b128d3b5553957362884b0f6bca32c90388a065a8d0e9243302a78bfaebfe1",
+    "page": 1,
+    "family": "uncaptioned",
+    "producer": "xdvipdfmx (20200315)",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 3,
+        "cols": 5,
+        "colspans": [],
+        "checks": [
+          [1, 2, "1"],
+          [1, 3, "2"],
+          [1, 4, "3"],
+          [1, 5, "4"],
+          [2, 2, "−3"],
+          [2, 3, "−4"],
+          [2, 4, "−3"],
+          [2, 5, "0"],
+          [3, 2, "0"],
+          [3, 3, "1"],
+          [3, 4, "0"],
+          [3, 5, "−3"]
+        ],
+        "box": [
+          247.0,
+          585.33,
+          373.33,
+          672.33
+        ]
+      }
+    ]
+  },
+  "classes": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/xelatex/xecjk/xeCJK.pdf",
+    "sha256": "1fbc093d9fb53b99e17b5ef6ba0b590ff9052609f8ee5f0f8102c9976f0844d8",
+    "page": 24,
+    "family": "uncaptioned",
+    "producer": "xdvipdfmx (20211117)",
+    "tables": [
+      {
+        "caption": "",
+        "rows": 11,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "类别"],
+          [1, 2, "说明"],
+          [1, 3, "例子"],
+          [2, 1, "Default"],
+          [2, 2, "西文一般符号"],
+          [2, 3, "abc123"],
+          [3, 1, "CJK"],
+          [3, 2, "CJK 表意符号"],
+          [3, 3, "汉字ぁぃぅ"],
+          [4, 1, "FullLeft"],
+          [4, 2, "全角左标点"],
+          [5, 1, "FullRight"],
+          [5, 2, "全角右标点"],
+          [6, 1, "HalfLeft"],
+          [6, 2, "半角左标点"],
+          [7, 1, "HalfRight"],
+          [7, 2, "半角右标点"],
+          [8, 1, "NormalSpace"],
+          [8, 2, "前后原始间距的符号"],
+          [8, 3, "/"],
+          [9, 1, "Boundary"],
+          [9, 2, "边界"],
+          [9, 3, "空格"],
+          [10, 1, "CM"],
+          [10, 2, "组合标识"],
+          [10, 3, "异体字选择符"],
+          [11, 1, "HangulJamo"],
+          [11, 2, "朝鲜文字母"]
+        ],
+        "box": [
+          214.33,
+          596.67,
+          469.0,
+          774.33
+        ]
+      }
+    ]
+  },
+  "examples": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/ctex-faq/ctex-faq.pdf",
+    "sha256": "99a72a3158ced551d516d926fa27c69606a1b02366aeaa79d376a8d60fae3fb2",
+    "page": 32,
+    "family": "control",
+    "producer": "MiKTeX-dvipdfmx (20080621)",
+    "tables": []
+  },
+  "circuits": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/hduthesis/example/hduthesis-exam.pdf",
+    "sha256": "c4a60f47974c76411e54b46843b5621f0a30e7c33090e3ddea73dc0211f3e473",
+    "page": 1,
+    "family": "control",
+    "producer": "xdvipdfmx (20250205)",
+    "tables": []
+  },
+  "examination": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/hfutexam/hfutexam_simple.pdf",
+    "sha256": "d24b4f10e0af176c8503b9997b3889577ddb99bb2d9efb846b008848883618ed",
+    "page": 1,
+    "family": "control",
+    "producer": "MiKTeX-dvipdfmx (20220710)",
+    "tables": []
+  },
+  "journal": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/jwjournal/jwjournal-demo-cn.pdf",
+    "sha256": "8bd14db3e4e3ffd248b950c8521863b31687f26134aea807dba51e22861623f2",
+    "page": 2,
+    "family": "control",
+    "producer": "LuaTeX-1.22.0",
+    "tables": []
+  },
+  "calligraphy": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/xelatex/hanzibox/hanzibox.pdf",
+    "sha256": "173399db06af598ed71ac8a0f1f0fa1b38be206fdf37d1b6d7f9f9a85c84dcc6",
+    "page": 8,
+    "family": "control",
+    "producer": "xdvipdfmx (20211117)",
+    "tables": []
+  }
+}

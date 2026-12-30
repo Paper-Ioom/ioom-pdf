@@ -47,6 +47,17 @@ class ScannedPaperTests(unittest.TestCase):
         read_page(doc, "kfed-4", errors, answers=answers)
         self.assertTrue(errors)
 
+    def test_extra_unnumbered_displays_are_reported_outside_the_score(self):
+        doc = export(("0", 105), ("2", 510))
+        doc["sections"][0]["blocks"][0]["block"]["equationNumbers"] = []
+        for formulas, status in [([], "source"), ([{"latex": "x+y"}], "transcribed")]:
+            doc["formulas"]["display"][0]["formulas"] = formulas
+            errors, extra = [], []
+            found = read_page(doc, "attention-5", errors, unscored=extra)
+            self.assertEqual(found, {"2": "x+y"})
+            self.assertEqual(extra, [("attention-5", status)])
+            self.assertFalse(errors)
+
     def test_duplicate_or_misplaced_tags_fail_even_with_one_correct_read(self):
         for extra in [("3", 571), ("2", 571), ("3", 321)]:
             errors = []

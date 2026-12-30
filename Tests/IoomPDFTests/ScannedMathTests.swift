@@ -35,6 +35,32 @@ final class ScannedMathTests: XCTestCase {
         XCTAssertEqual(lines.last?.bounds.height, 10)
     }
 
+    func testOmittedLabelNeedsIsolatedInkAtEstablishedMargin() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 300, height: 240, bitsPerComponent: 8,
+                                               bytesPerRow: 320, space: CGColorSpaceCreateDeviceGray(),
+                                               bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(origin: .zero, size: size))
+        let prose = [42, 65, 156].map { line("The paragraph reaches the text margin.", 34, CGFloat($0), 232) }
+        let tall = try XCTUnwrap(TextLine(text: "b = f(x)", bounds: CGRect(x: 130, y: 90, width: 60, height: 24)))
+        let other = line("a = 1", 80, 97, 40)
+        let rows = prose + [tall, other]
+        func proposals(_ rows: [TextLine], limit: Int = 1) throws -> [CGRect] {
+            let image = try XCTUnwrap(context.makeImage())
+            return ScanTextFallback.omittedLabelBounds(among: rows, size: size, image: image, limit: limit)
+        }
+        XCTAssertTrue(try proposals(rows).isEmpty)
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 252, y: 240 - 106, width: 13, height: 8))
+        XCTAssertEqual(try proposals(rows), [CGRect(x: 252, y: 98, width: 13, height: 8)])
+        XCTAssertTrue(try proposals(rows, limit: 0).isEmpty)
+        XCTAssertTrue(try proposals(prose + [tall]).isEmpty)
+        XCTAssertTrue(try proposals(Array(rows.dropFirst())).isEmpty)
+        XCTAssertTrue(try proposals(rows + [line("(8)", 252, 98, 13)]).isEmpty)
+        context.fill(CGRect(x: 234, y: 240 - 106, width: 18, height: 8))
+        XCTAssertTrue(try proposals(rows).isEmpty)
+    }
+
     func testSingleScanTagNeedsAnEstablishedMarginAndDetachedMathBody() throws {
         let context = try XCTUnwrap(CGContext(data: nil, width: 300, height: 240, bitsPerComponent: 8,
                                                bytesPerRow: 320, space: CGColorSpaceCreateDeviceGray(),
@@ -92,6 +118,20 @@ final class ScannedMathTests: XCTestCase {
         XCTAssertTrue(layout.equations(outside: []).isEmpty)
         let adjacent = PageLayout(lines: prose + fragments + [line("Another line of text", 34, 79, 232)], size: size)
         XCTAssertTrue(adjacent.equations(outside: [], scan: complete).isEmpty)
+
+        // Sparse OCR may keep the tall delimiters but lose every operator.
+        let left = try XCTUnwrap(TextLine(text: "(ab", bounds: CGRect(x: 180, y: 90, width: 26, height: 28)))
+        let right = try XCTUnwrap(TextLine(text: ") x", bounds: CGRect(x: 210, y: 90, width: 54, height: 28)))
+        let start = line("|a|", 35, 99)
+        let noOperator = PageLayout(lines: prose + [start, left, right], size: size)
+        XCTAssertEqual(noOperator.equations(outside: [], scan: complete).count, 1)
+        XCTAssertTrue(noOperator.equations(outside: [], scan: incomplete).isEmpty)
+        XCTAssertTrue(noOperator.equations(outside: []).isEmpty)
+        let shifted = try XCTUnwrap(TextLine(text: "(ab", bounds: left.bounds.offsetBy(dx: -35, dy: 0)))
+        for rows in [[start, shifted, right], [line("description", 35, 99), left, right],
+                     [start, left, right, line("Another line of text", 34, 79, 232)]] {
+            XCTAssertTrue(PageLayout(lines: prose + rows, size: size).equations(outside: [], scan: complete).isEmpty)
+        }
     }
 
     func testNeighbouringLabelsSplitAtWhitespaceInsteadOfThroughALimit() throws {

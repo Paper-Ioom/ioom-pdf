@@ -249,7 +249,7 @@ final class SVGFigure {
 
     private func clip(_ shape: CGPath, evenOdd: Bool) {
         graphics.visible = graphics.visible.intersection(shape.boundingBoxOfPath)
-        guard graphics.visible.isFiniteRegion else { return }
+        guard graphics.visible.isFiniteRegion, unsupportedOperation == nil else { return }
         let id = definitions.count
         let rule = evenOdd ? "evenodd" : "nonzero"
         definitions.append("<clipPath id=\"s\(id)\"><path d=\"\(pathData(shape))\" clip-rule=\"\(rule)\"/></clipPath>")
@@ -409,10 +409,13 @@ final class SVGFigure {
         }
         let bounds = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1])
         guard graphics.visible.intersects(bounds.applying(transform)) else { return }
-        guard !pdfHas(dictionary, "OC"), supportsGroup(pdfDictionary(dictionary, "Group")) else {
+        guard !pdfHas(dictionary, "OC") else {
             unsupported("form group")
             return
         }
+        // Even when Quartz must composite the group, its visible images still
+        // determine the fallback's sampling rate. drawImage skips decoding them.
+        if !supportsGroup(pdfDictionary(dictionary, "Group")) { unsupported("form group") }
         scan(stream, resources: pdfDictionary(dictionary, "Resources") ?? dictionary,
              parent: CGPDFScannerGetContentStream(scanner), matrix: transform, box: bounds)
     }
@@ -429,12 +432,7 @@ final class SVGFigure {
     private func drawImage(_ stream: CGPDFStreamRef, dictionary: CGPDFDictionaryRef) {
         let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(graphics.matrix)
         guard graphics.visible.intersects(CGRect(x: 0, y: 0, width: 1, height: 1).applying(transform)) else { return }
-        let horizontal = hypot(transform.a, transform.b), vertical = hypot(transform.c, transform.d)
-        if horizontal > 0, vertical > 0 {
-            let dpi = max((pdfNumber(dictionary, "Width") ?? 0) * 72 / horizontal,
-                          (pdfNumber(dictionary, "Height") ?? 0) * 72 / vertical)
-            if dpi.isFinite { rasterDPI = max(rasterDPI, dpi) }
-        }
+        rasterDPI = max(rasterDPI, PDFImagePlacements.imageDPI(dictionary, at: transform))
         guard unsupportedOperation == nil else { return }
         guard canPaint, !pdfHas(dictionary, "OC") else { unsupported("image paint"); return }
         let id: Int

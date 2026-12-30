@@ -9,10 +9,11 @@ from ctypes import byref, c_double, create_string_buffer
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from functools import cache, cached_property
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import math
 from pathlib import Path
+import platform
 import re
 import sys
 import unicodedata
@@ -372,6 +373,10 @@ def trim_ink(image):
     return image.crop(bounds)
 
 
+SCAN_COST_LIMIT = .075
+PAIR_COST_LIMIT = .02
+
+
 class ImageRecognizer:
     def __init__(self, models, threads):
         self.models = models
@@ -407,8 +412,29 @@ class ImageRecognizer:
         return self.session("encoder")
 
     @cached_property
+    def split_decoder(self):
+        # Old installs and custom models still use their original decoder.
+        if self.models is None or self.threads != 2 or not (self.models / "decoder-v1.json").is_file():
+            return None
+        try:
+            manifest = json.loads((self.models / "decoder-v1.json").read_text())
+            if (not isinstance(manifest, dict) or manifest.get("machine") != platform.machine()
+                    or manifest.get("runtime") != self.runtime[0].__version__):
+                return None
+            for name in ("decoder.onnx", "decoder_image.onnx", "decoder_step.onnx"):
+                with (self.models / name).open("rb") as handle:
+                    if manifest.get(name) != file_digest(handle, "sha256").hexdigest():
+                        return None
+            return self.session("decoder_image"), self.session("decoder_step")
+        except Exception as exc:
+            # Optional cache: a partial installation or an incompatible
+            # runtime must not prevent use of the original model.
+            print(f"Formula decoder cache unavailable: {exc}", file=sys.stderr)
+            return None
+
+    @cached_property
     def decoder(self):
-        return self.session("decoder")
+        return self.split_decoder[1] if self.split_decoder else self.session("decoder")
 
     @cached_property
     def resizer(self):
@@ -436,23 +462,52 @@ class ImageRecognizer:
             factor = min(limit, target / image.width)
             input_image = self.tensor(image, factor)
         value = self._decode(input_image)[0]
-        if value and not paired_fences(value):
+        if value and (r"\left" in value or r"\right" in value or value.count(r"\bar") > 1):
+            width = round(image.width * factor)
+            primary = value
             # An unmatched \right cannot render. Recheck just below the
             # resizer's 32-pixel bin, never delete a delimiter by guessing.
-            width = round(image.width * factor)
-            value = self.recheck_fences(image, width)
+            if not paired_fences(value):
+                value = self.recheck_fences(image, width)
+            if width >= 256 and primary.count(r"\bar") > 1:
+                value = self.recheck_accent_scope(image, width, compact_scan(primary), value)
         self.cache[key] = value
         return value
+
+    def recheck_accent_scope(self, image, width, primary, value):
+        """Check repeated indexed bases after a broken read or inconsistent accent scopes."""
+        inside = re.compile(r"\\bar\{([A-Za-z])(_\{[A-Za-z0-9]+\})\}")
+        outside = re.compile(r"\\bar\{([A-Za-z])\}\}?(_\{[A-Za-z0-9]+\})")
+        indexed = set(inside.findall(primary))
+        if value:
+            indexed.intersection_update(outside.findall(primary))
+        if not indexed:
+            return value
+        # Sample the low end of the next smaller 32-pixel bin. Require two
+        # identical full readings, including the entire tail after the indices.
+        alternate = self.confirmed_read(image, image.width, (width - 60, width - 56))
+        if not alternate or not indexed.issubset(outside.findall(alternate)):
+            return value
+        if not value:
+            return alternate
+        # For renderable input, only move an index out of the accent. Compare
+        # the two styles of norm fences without changing the original fences.
+        def key(text):
+            fixed = text.replace(r"\left\|", r"\|").replace(r"\right\|", r"\|")
+            return scan_vote_key(re.sub(r"\{(\\bar\{[A-Za-z]\})\}(?=_)", r"\1", fixed))
+
+        proposed = inside.sub(lambda m: r"\bar{" + m[1] + "}" + m[2] if m.groups() in indexed else m[0], primary)
+        return proposed if key(proposed) == key(alternate) else value
 
     def recheck_fences(self, image, width):
         if width < 64:
             return None
-        reads = self.scan_candidates(image, image.width, (width - 16, width - 8))
+        reads = self.scan_candidates(image, image.width, (width - 16, width - 8), require_pair=True)
         first = next(reads, None)
-        if not first or first[1] > .02:
+        if not first or first[1] > PAIR_COST_LIMIT:
             return None
         second = next(reads, None)
-        if not second or second[1] > .02:
+        if not second or second[1] > PAIR_COST_LIMIT:
             return None
         # A slanted equality bar is typographic. Do not relax the direction
         # or strictness of the relation, or any script on the operands.
@@ -463,6 +518,13 @@ class ImageRecognizer:
 
     def _decode(self, input_image, *, score=False):
         context = self.encoder.run(None, {"input": input_image})[0]
+        feed = {"context": context}
+        if self.split_decoder:
+            # Keys and values depend on this image alone. Never reuse them
+            # across crops, scales or pages. Token attention still sees every prefix.
+            project, _ = self.split_decoder
+            feed = dict(zip((item.name for item in project.get_outputs()), project.run(None, feed), strict=True))
+        decoder = self.decoder
         # Bound a malformed/repeating decode by the width of the valid crop.
         max_tokens = min(208, max(36, input_image.shape[-1] // 3))
         if score:
@@ -472,10 +534,15 @@ class ImageRecognizer:
         mask = np.ones(tokens.shape, dtype=bool)
         tokens[0, 0] = 1
         for i in range(1, max_tokens + 1):
-            logits = self.decoder.run(None, {"x": tokens[:, :i], "mask": mask[:, :i], "context": context})[0][0, -1]
+            feed["x"], feed["mask"] = tokens[:, :i], mask[:, :i]
+            logits = decoder.run(None, feed)[0][0, -1]
             token = int(np.argmax(logits))
             if score:
                 cost += math.log(float(np.exp(logits - logits[token]).sum()))
+                # Every future term is nonnegative. Even padding all the
+                # way to the token cap with zero-cost tokens cannot save this read.
+                if cost / max_tokens >= SCAN_COST_LIMIT:
+                    return None, math.inf
             # A view of the last row retains the whole prefix × vocabulary
             # allocation. Release it before the next decoder call.
             del logits
@@ -492,28 +559,51 @@ class ImageRecognizer:
                     return None, math.inf
         return None, math.inf
 
-    def scan_candidates(self, image, em, targets=(16, 19, 21)):
+    def scan_candidates(self, image, em, targets=(16, 19, 21), *, seen=None, require_pair=False):
         """Use the measured tag height as a font scale. Cost ranks decodes of the same ink."""
         limit = min(672 / image.width, 192 / image.height)
-        seen = set()
-        first = None
-        for target in targets:
+        if seen is None:
+            seen = set()
+
+        def read(target):
             factor = min(limit, target / em)
-            size = round(image.width * factor), round(image.height * factor)
+            size = max(1, round(image.width * factor)), max(1, round(image.height * factor))
             if size in seen:
-                continue
+                return None
             seen.add(size)
             value, cost = self._decode(self.tensor(image, factor), score=True)
             if value:
                 value = compact_scan(value).removeprefix("{}")
-            if value and cost < .075 and plausible_scan(value):
-                yield value, cost
-                # Only the initial pass can end early. Explicit retries
-                # (scripts, ambiguous letters, fractions) retain all votes.
-                if targets == (16, 19, 21) and cost <= .0075:
-                    if value == first:
-                        return
-                    first = value
+            if value and cost < SCAN_COST_LIMIT and plausible_scan(value):
+                return value, cost
+            return None
+
+        if require_pair:
+            # Probe the larger size (closest to the failed full-width read)
+            # first. A single rejection makes a two-out-of-two vote impossible.
+            # Preserve the caller's preference between equivalent TeX spellings.
+            smaller, larger = targets
+            high = read(larger)
+            if high and high[1] <= PAIR_COST_LIMIT:
+                low = read(smaller)
+                if low and low[1] <= PAIR_COST_LIMIT:
+                    yield low
+                    yield high
+            return
+
+        first = None
+        for target in targets:
+            candidate = read(target)
+            if not candidate:
+                continue
+            yield candidate
+            # Only the initial pass can end early. Explicit retries
+            # (scripts, ambiguous letters, fractions) retain all votes.
+            value, cost = candidate
+            if targets == (16, 19, 21) and cost <= .0075:
+                if value == first:
+                    return
+                first = value
 
     def scanned(self, image, em, *, observe=None):
         image = trim_ink(image)
@@ -533,7 +623,10 @@ class ImageRecognizer:
                 return None
 
         grid = scan_grid(ink, em)
-        choices = list(self.scan_candidates(image, em))
+        # Share actual (unpadded) sizes across retries of this crop only.
+        # Targets above the model limit all decode the very same pixels.
+        seen = set()
+        choices = list(self.scan_candidates(image, em, seen=seen))
         if grid:
             kind, _, rows, columns = grid
             # Whole-image recognition can turn a matrix into a binomial or
@@ -549,7 +642,7 @@ class ImageRecognizer:
                 for ratio in (.96, 1.04):
                     adjusted = image.resize((round(image.width * ratio), image.height), Image.Resampling.LANCZOS)
                     choices.extend(self.scan_candidates(adjusted, em, (20,)))
-                choices.extend(self.scan_candidates(image, em, (23,)))
+                choices.extend(self.scan_candidates(image, em, (23,), seen=seen))
                 return best_scan((v, c) for v, c in choices if v.count(r"\frac") >= minimum)
         retry = ()
         if not choices or min(cost for _, cost in choices) > .015:
@@ -558,10 +651,12 @@ class ImageRecognizer:
             # Resolve a disputed script using two intermediate scales.
             retry = (17, 22)
         if retry:
-            choices.extend(self.scan_candidates(image, em, retry))
+            choices.extend(self.scan_candidates(image, em, retry, seen=seen))
         result = best_scan(choices)
         if result and disputed_calligraphy(result, choices):
-            result = self.confirm_calligraphy(result, image, ink, em, choices, retry)
+            result = self.confirm_calligraphy(result, image, ink, em, choices, retry, seen=seen)
+        elif result:
+            result = self.verify_local_read(result, image, ink, em, choices, seen=seen)
         if result and "_{-}" in result:
             result = scan_identifiers(result, ink, em)
         primary = ambiguous_letters(result) if result else []
@@ -575,13 +670,106 @@ class ImageRecognizer:
         if len(primary) == 1 and leading_italic(result) == primary[0]:
             shape = leading_italic_shape(image, ink, em, result)
         reads = list(choices)
-        output = self.resolve_italic(image, em, result, primary, choices, retry, shape, reads)
+        output = self.resolve_italic(image, em, result, primary, choices, retry, shape, reads, seen=seen)
         if (observe is not None and shape and shape.letter and not leading_fraction(result)
                 and (shape.strong or primary != ["V"])):
             observe(image, ink, em, shape, reads, output)
         return output
 
-    def confirm_calligraphy(self, result, image, ink, em, choices, retry):
+    def confirmed_read(self, image, em, scales, *, seen=None):
+        """Two distinct raster sizes must agree, with at least one low-loss decode."""
+        winner = None
+        # Keep the original visitation order when another pass shares the sizes.
+        paired = len(scales) == 2 and seen is None
+        for value, cost in self.scan_candidates(image, em, scales, seen=seen, require_pair=paired):
+            if cost > PAIR_COST_LIMIT:
+                continue
+            if winner is not None:
+                if value == winner[0] and min(cost, winner[1]) <= .01:
+                    return value
+                return None
+            winner = value, cost
+        return None
+
+    def verify_local_read(self, result, image, ink, em, choices, *, seen=None):
+        """Use the original pixels to arbitrate a narrow dispute. Never guess a new identifier."""
+        def read(start, stop, scales):
+            part = trim_ink(image.crop((start, 0, stop, image.height)))
+            return self.confirmed_read(part, em, scales)
+
+        # A weak single read can move the font of a repeated argument
+        # across the equals sign. Check BOTH sides, retaining '=' on the right.
+        if ("(" in result and "=" in result and sum(c <= .02 for _, c in choices) == 1
+                and any(v == result and .0075 < c <= .02 for v, c in choices)):
+            lhs, _, rhs = plain_alphabet(result).partition("=")
+            arg = re.fullmatch(r"(?:\\[a-zA-Z]+|[A-Za-z])\(([A-Z])\)", lhs)
+            if (arg and lhs == result.partition("=")[0] and not ambiguous_letters(result)
+                    and len(re.findall(r"(?<![A-Za-z])" + arg[1] + r"(?![A-Za-z])", rhs)) >= 2
+                    and set(CALLIGRAPHIC.findall(result)) <= {arg[1]}):
+                relation = scanned_equals(ink, em)
+                if relation and 0 < (cut := relation[0] - relation[1]) < .45 * image.width:
+                    left = read(0, cut, (21, 22, 20, 23))
+                    if (left and left.startswith(lhs.partition("(")[0] + "(")
+                            and plain_alphabet(left) == lhs and CALLIGRAPHIC.findall(left) == [arg[1]]):
+                        right = read(cut, image.width, (16.5, 18.5))
+                        if right == "=" + rhs:
+                            return left + right
+                        # A crop may start too close to a summation limit.
+                        # Never override a conflicting, confirmed local read.
+                        if (not right and CALLIGRAPHIC.search(result) and
+                                self.confirmed_read(image, em, (18, 20), seen=seen) == lhs + "=" + rhs):
+                            return left + "=" + rhs
+
+        # A bracketed blackboard-bold operator is small relative to a long
+        # continuation line. All tokens following the letter must agree.
+        if result.startswith(r"=\mathbb{"):
+            pattern = re.compile(r"=\\mathbb\{[A-Z]\}\[[^][]+\]")
+            candidates = {v for v, c in choices if c <= .02 and pattern.match(v)}
+            if (result in candidates and len(candidates) > 1
+                    and len({v.partition("}")[2] for v in candidates}) == 1):
+                bands = ink_bands(ink.any(axis=0), .35 * em)
+                end = next((b for _, b in bands if 2.5 * em <= b <= .6 * image.width), None)
+                if end:
+                    prefix = read(0, end, (16, 18))
+                    for v in candidates:
+                        if prefix == pattern.match(v)[0]:
+                            return v
+
+        # A bar and a tilde may differ by a single pixel. Locate an isolated
+        # relation between wide gaps, then verify the entire disputed suffix.
+        if (r"\bar{" in result or r"\tilde{" in result) and any(
+                (r"\tilde{" in v) != (r"\tilde{" in result) for v, _ in choices):
+            relation = re.compile(r"(\\(?:geq?|leq?)(?![A-Za-z])|[=<>])")
+            sides = relation.split(result)
+            if len(sides) != 3 or not (suffix := sides[2].lstrip()):
+                return result
+            alternatives = {}
+            for value, cost in choices:
+                parts = relation.split(value)
+                if cost <= .05 and len(parts) == 3 and parts[1] == sides[1]:
+                    other = parts[2].lstrip()
+                    corrected = verified_accents(suffix, other)
+                    if corrected and corrected != suffix:
+                        alternatives[other] = corrected
+            if alternatives:
+                bands = ink_bands(ink.any(axis=0), .35 * em)
+                cuts = [(a, bands[i + 1][0]) for i, (a, b) in enumerate(bands)
+                        if 0 < i < len(bands) - 1 and .45 * em < b - a < .9 * em
+                        and .25 * image.width < a and b < .75 * image.width]
+                if len(cuts) == 1:
+                    start, end = cuts[0]
+                    right = read(end, image.width, (19, 21))
+                    if right in alternatives:
+                        # Recheck the opposite side too. Its only allowed change
+                        # is the sizing of a single matched pair of norm fences.
+                        left = read(0, start, (16, 18))
+                        lhs = sides[0].rstrip()
+                        fixed = re.fullmatch(r"\\left\\\|([^|]+)\\right\\\|(.*)", lhs)
+                        if left == lhs or fixed and left == r"\|" + fixed[1] + r"\|" + fixed[2]:
+                            return left + result[len(lhs):-len(suffix)] + alternatives[right]
+        return result
+
+    def confirm_calligraphy(self, result, image, ink, em, choices, retry, *, seen=None):
         """Verify a single change of alphabet on the short side of an equality."""
         relation = scanned_equals(ink, em)
         if not relation:
@@ -600,8 +788,8 @@ class ImageRecognizer:
         if len(disputed) != 1:
             return None
         left = trim_ink(image.crop((0, 0, end - width, image.height)))
-        local = list(self.scan_candidates(left, em, (21, 22)))
-        if len(local) != 2 or local[0][0] != local[1][0] or max(c for _, c in local) > .02:
+        local = list(self.scan_candidates(left, em, (21, 22), require_pair=True))
+        if len(local) != 2 or local[0][0] != local[1][0] or max(c for _, c in local) > PAIR_COST_LIMIT:
             return None
         styled = local[0][0]
         if (min(c for _, c in local) > .0075 or plain_alphabet(styled) != lhs
@@ -611,20 +799,20 @@ class ImageRecognizer:
         # proposed change. Never count a capped or repeated scale twice.
         support = sum(v == plain and c <= .02 for v, c in choices)
         if support < 2 and not retry and min(672 / image.width, 192 / image.height) * em > 22:
-            for v, c in self.scan_candidates(image, em, (20, 22)):
+            for v, c in self.scan_candidates(image, em, (20, 22), seen=seen):
                 support += int(v == plain and c <= .02)
                 if support >= 2:
                     break
         return styled + "=" + rhs if support >= 2 else None
 
-    def resolve_italic(self, image, em, result, primary, choices, retry, shape, reads):
+    def resolve_italic(self, image, em, result, primary, choices, retry, shape, reads, *, seen=None):
         if primary == ["V"] and shape is None:
             # A tall capital needs no substitution. If the rest is split
             # between two low-loss reads, break the tie at smaller sizes
             # without letting a different letter change the capital.
             capitals = [(v, c) for v, c in choices if c <= .02 and leading_italic(v) == "V"]
             if not retry and len({v for v, _ in capitals}) > 1:
-                capitals.extend((v, c) for v, c in self.scan_candidates(image, em, (14, 15))
+                capitals.extend((v, c) for v, c in self.scan_candidates(image, em, (14, 15), seen=seen)
                                 if c <= .02 and leading_italic(v) == "V")
                 return best_scan(capitals)
             return result
@@ -634,7 +822,7 @@ class ImageRecognizer:
             return None
 
         def alternatives():
-            for v, cost in self.scan_candidates(image, em, (14, 15)):
+            for v, cost in self.scan_candidates(image, em, (14, 15), seen=seen):
                 reads.append((v, cost))
                 yield v
 
@@ -674,7 +862,7 @@ class ImageRecognizer:
                 # the final primary decode. Smaller targets can still help.
                 limit = min(672 / image.width, 192 / image.height) * em
                 extra = tuple(scale for scale in extra if scale < limit)
-                for v, cost in self.scan_candidates(image, em, extra):
+                for v, cost in self.scan_candidates(image, em, extra, seen=seen):
                     reads.append((v, cost))
                     if supports_rest(v, cost):
                         break
@@ -857,6 +1045,59 @@ def plausible_scan(value):
 CALLIGRAPHIC = re.compile(r"(?:\\mathcal\s*\{\s*|\{\s*\\cal\s+)([A-Z])\s*\}")
 
 
+def incomplete_call(value, image):
+    """Check a truncated list or repeated final argument against printed punctuation."""
+    if "=" not in value or value.count(",") < 2 or "(" not in value:
+        return False
+    match = re.fullmatch(r"[^()=]+=[^()=]+\(([^()]+)(\)?)[.]?", compact_scan(value))
+    if not match or r"\," in match[1]:
+        return False
+
+    def simple_index(item):
+        return re.sub(r"\{\\(?:it|rm) ([a-zA-Z])\}", r"{\1}", item)
+
+    args = match[1].split(",")
+    if len(args) < 3:
+        return False
+    truncated = not match[2] and not args[-1]
+    repeated = match[2] and simple_index(args[-1]) == simple_index(args[-2])
+    if not (truncated or repeated):
+        return False
+    # Legitimate functions can repeat arguments. Require a tall closing
+    # fence and corroborating comma strokes in the original crop.
+    image = trim_ink(image)
+    ink = np.asarray(image) < 155
+    relation = scanned_equals(ink, .8 * image.height)
+    if not relation:
+        return False
+    end, width, top, bottom = relation
+    center = (top + bottom) / 2
+    runs = ink_bands(ink[:, end:].any(axis=0), 1)
+    commas = 0
+    for a, b in runs:
+        if b - a > .5 * width:
+            continue
+        ys = np.flatnonzero(ink[:, end + a:end + b].any(axis=1))
+        if (a, b) == runs[-1] and ys[0] < center - .5 * width and ys[-1] > center + .5 * width:
+            return commas >= 2 and (truncated or commas == len(args) - 2)
+        if (.08 * width <= b - a <= .28 * width and .28 * width <= ys[-1] - ys[0] + 1 <= .55 * width
+                and center < ys[0] < center + .4 * width):
+            commas += 1
+    return False
+
+
+def verified_accents(original, other):
+    """Transfer only accent names. Keep every group, script and operand in the original."""
+    command = re.compile(r"\\(?:bar|tilde)(?=\{)")
+    # A redundant group after a binary operator or opening parenthesis
+    # may enclose a single accented atom. Never strip a command argument.
+    grouping = re.compile(r"(?<=[(=+,\-])\{(\\(?:bar|tilde)\{(?:\\[a-zA-Z]+|[a-zA-Z])\})\}")
+    if command.split(grouping.sub(r"\1", original)) != command.split(grouping.sub(r"\1", other)):
+        return None
+    names = iter(command.findall(other))
+    return command.sub(lambda _: next(names), original)
+
+
 def plain_alphabet(value):
     return compact_scan(CALLIGRAPHIC.sub(r" \1 ", value))
 
@@ -888,7 +1129,9 @@ def scan_identifiers(value, ink, em):
     count = value.count("_{-}")
     if count < 2 or len(IDENTIFIER_JOIN.findall(value)) != count:
         return value
-    relation = scanned_equals(ink, em)
+    # An integer raster can round the edge of either bar outwards.
+    # Keep the strict width bound for all other callers.
+    relation = scanned_equals(ink, em, round_width=True)
     if not relation:
         return value
     end, _, upper, lower = relation
@@ -1100,12 +1343,12 @@ def classify_italic(scores):
     return ItalicMatch(letter, strong=bool(peak >= .95 and gap >= .025))
 
 
-def scanned_equals(ink, em):
+def scanned_equals(ink, em, *, round_width=False):
     """Return the bounds of a single isolated pair of horizontal bars."""
     relations = []
     for left, end in ink_bands(ink.any(axis=0), 1):
         width = end - left
-        if not max(14, .46 * em) <= width <= .8 * em:
+        if not max(14, .46 * em) <= width <= (math.ceil(.8 * em) if round_width else .8 * em):
             continue
         part = ink[:, left:end]
         bars = ink_bands(part.any(axis=1), 1)
@@ -1272,15 +1515,46 @@ class PageScanVotes:
                 stats["page_confirmed"] += 1
 
 
+def scan_vote_key(value):
+    # Keep control words intact and distinguish x^{ab} from x^{a}b.
+    # A whole atom may have extra braces, as in x={\frac{a}{b}}.
+    tokens = [t for t in re.findall(r"\\[a-zA-Z]+|\\.|[^\s]", value) if t != r"\,"]
+    groups = [[]]
+    for i, token in enumerate(tokens):
+        if token == "{":
+            groups.append([])
+        elif token == "}":
+            if len(groups) == 1:
+                return value
+            inner = groups.pop()
+            outer = groups[-1]
+            prev = outer[-1] if outer else ""
+            argument = prev in ("^", "_", "]") or (isinstance(prev, str) and prev.startswith("\\"))
+            second = len(outer) >= 2 and outer[-2] in (
+                r"\frac", r"\dfrac", r"\tfrac", r"\binom", r"\dbinom", r"\tbinom",
+                r"\overset", r"\underset", r"\stackrel", r"\textcolor")
+            scoped = any(t in (r"\cal", r"\bf", r"\it", r"\rm", r"\sf", r"\tt", r"\color") for t in inner)
+            base = i + 1 < len(tokens) and tokens[i + 1] in ("^", "_")
+            if scoped or len(inner) != 1 and (argument or second or base):
+                outer.append(tuple(inner))
+            else:
+                outer.extend(inner)
+        else:
+            groups[-1].append(r"\bar" if token == r"\overline" else token)
+    return tuple(groups[0]) if len(groups) == 1 else value
+
+
 def best_scan(choices):
     choices = list(choices)
-    # Agreement across scales helps when one decode silently drops a script.
-    # Ignore redundant groups for voting only. Emit an original candidate.
-    def key(value):
-        return re.sub(r"[{} ]|\\,", "", value.replace(r"\overline", r"\bar"))
-    votes = Counter(key(value) for value, _ in choices)
-    return min(choices, key=lambda entry: entry[1] - .012 * votes[key(entry[0])],
-               default=(None, math.inf))[0]
+    if not choices:
+        return None
+    # Group only for voting. Emit an original candidate, including its styling.
+    values = {value for value, _ in choices}
+    if len(values) == 1:
+        return choices[0][0]
+    keys = {value: scan_vote_key(value) for value in values}
+    votes = Counter(keys[value] for value, _ in choices)
+    return min(choices, key=lambda entry: entry[1] - .012 * votes[keys[entry[0]]])[0]
 
 
 def valid_latex(latex):
@@ -2332,11 +2606,13 @@ def normalize(text):
 def inline_for(item, pages):
     glyphs = []
     glyph_pages = {}
+    # Cell and algorithm instruction boxes already include their own scripts.
+    # The wider paragraph margin can pull math from the preceding or next row.
+    # FormulaOCRRequest identifies each algorithm line by its ":step:" suffix.
+    expand_scripts = not item.get("tableCell", False) and ":step:" not in item.get("id", "")
     for region in item["regions"]:
         page = pages[region["page"]]
-        # Cell bounds already include scripts. The extra paragraph margin
-        # otherwise captures superscripts and decimal points in adjacent rows.
-        found = page.within(region["rect"], scripts=not item.get("tableCell", False))
+        found = page.within(region["rect"], scripts=expand_scripts)
         # PDFKit omits these display-only controls from paragraph text.
         # Cropped paragraphs may contain only half of the delimiter pair.
         found = [None if g and g.raw_char in ("\x12", "\x13", "\x14", "\x15") else g for g in found]
@@ -2567,6 +2843,8 @@ def recognize_rows(page, region, mask, rows, recognizer, stats, fractions=0, *, 
     if use_model:
         try:
             latex = recognizer(get_image())
+            if latex and not glyph_count and incomplete_call(latex, get_image()):
+                return None
         except ValueError:
             latex = None
         native = "".join(values)

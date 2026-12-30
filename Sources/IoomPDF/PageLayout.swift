@@ -7,6 +7,8 @@ struct TextLine {
     let endsInSoftHyphen: Bool
     /// Original text when the evidence copy contains a repaired accent or ligature.
     var printedSource: String?
+    /// OCR word boxes in text order, retained only for layout inference.
+    var wordBoxes: [CGRect]?
 
     private static let substitutions = CharacterSet(charactersIn: "\u{FB00}\u{FB01}\u{FB02}\u{FB03}\u{FB04}\u{00AD}")
 

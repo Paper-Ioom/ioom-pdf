@@ -106,11 +106,17 @@ extension PaperDocument {
                     try data.write(to: target, options: .atomic)
                 }
             }
-            let format = block.kind == .figure ? options.figureFormat : .png
+            let pagePDF = block.kind == .scannedPage && options.figureFormat == .pdf
+            let format = block.kind == .figure || pagePDF ? options.figureFormat : .png
             let prefix = "p\(page + 1)-\(block.kind.rawValue)-"
             let target: URL
             if format == .png {
-                let raster = try pngData(renderRegion(page: page, bounds: block.bounds, dpi: options.imageDPI))
+                var dpi = options.imageDPI
+                if block.kind == .scannedPage, options.figureFormat == .auto {
+                    let native = PDFImagePlacements.scanDPI(on: try geometry(at: page))
+                    dpi = max(dpi, Double(native))
+                }
+                let raster = try pngData(renderRegion(page: page, bounds: block.bounds, dpi: dpi))
                 let digest = Self.shortDigest(SHA256.hash(data: raster))
                 target = assets.appendingPathComponent(prefix + digest + ".png")
                 if !exists(target) { try save(raster, to: target) }
@@ -134,7 +140,8 @@ extension PaperDocument {
                 } else {
                     let svg = assets.appendingPathComponent(stem + ".svg")
                     let dpi = String(options.imageDPI.bitPattern, radix: 16)
-                    let png = assets.appendingPathComponent(stem + "-\(dpi).png")
+                    // Only the PNG fallback changed sampling policy. Reuse previously exported SVGs.
+                    let png = assets.appendingPathComponent(stem + "-r2-\(dpi).png")
                     if exists(svg) {
                         target = svg
                     } else if exists(png) {
@@ -261,8 +268,17 @@ extension PaperDocument {
                     case .scannedPage:
                         let path = try assetPath(block, page: index)
                         let label = "Scanned page \(index + 1)"
-                        markdown = Self.sourceLocation(block, page: index + 1)
-                            + "\n\n> OCR failed for page \(index + 1).\n\n![\(label)](\(path))"
+                        let warning = article.ocrErrors[index] == nil ? "" : "> OCR failed for page \(index + 1).\n\n"
+                        let link = options.figureFormat == .pdf ? "[\(label) (PDF)](\(path))" : "![\(label)](\(path))"
+                        markdown = Self.sourceLocation(block, page: index + 1) + "\n\n" + warning + link
+                    case .table where block.tablePanels?.isEmpty == false:
+                        let path = try preparedAssets[key] ?? assetPath(block, page: index)
+                        let title = block.text.map { "\n\n" + Self.paragraph($0, formulas: inline) } ?? ""
+                        let body = (block.tablePanels ?? []).map { panel in
+                            Self.structuredTable(panel.table, caption: panel.caption, formulas: []) { _, _ in [] }
+                        }.joined(separator: "\n\n")
+                        markdown = Self.sourceLocation(block, page: index + 1) + title + "\n\n" + body
+                            + "\n\n[Source crop](\(path))"
                     case .table where block.table != nil:
                         let path = try preparedAssets[key] ?? assetPath(block, page: index)
                         let body = Self.structuredTable(block.table!, caption: block.text, formulas: inline) { row, cell in
@@ -293,11 +309,14 @@ extension PaperDocument {
                         if block.kind == .equation, math != nil { formulaImageFallbacks += 1 }
                         let path = try preparedAssets[key] ?? assetPath(block, page: index)
                         if block.kind == .figure && options.figureFormat == .pdf {
-                            let caption = block.text.map { "\n\n" + Self.paragraph($0, formulas: inline) } ?? ""
+                            let caption = block.text.map {
+                                "\n\n" + Self.paragraph($0, formulas: inline, mentions: links[key] ?? [])
+                            } ?? ""
                             markdown = Self.sourceLocation(block, page: index + 1)
                                 + "\n\n[Open figure PDF](\(path))" + caption
                         } else {
-                            markdown = Self.imageLink(block, page: index + 1, path: path, formulas: inline)
+                            markdown = Self.imageLink(block, page: index + 1, path: path, formulas: inline,
+                                                      mentions: links[key] ?? [])
                         }
                     }
                     try write(markdown)
@@ -427,10 +446,11 @@ extension PaperDocument {
     }
 
     private static func imageLink(_ block: PaperBlock, page: Int, path: String,
-                                  formulas: [FormulaOCRResult.Inline]) -> String {
+                                  formulas: [FormulaOCRResult.Inline],
+                                  mentions: [(index: Int, link: PaperCitation)]) -> String {
         let label = block.text ?? block.kind.rawValue.capitalized
         let image = "![\(escape(label))](\(path))"
-        let caption = block.text.map { "\n\n" + paragraph($0, formulas: formulas) } ?? ""
+        let caption = block.text.map { "\n\n" + paragraph($0, formulas: formulas, mentions: mentions) } ?? ""
         return sourceLocation(block, page: page) + "\n\n" + image + caption
     }
 
@@ -440,12 +460,14 @@ extension PaperDocument {
         return label + indentation + paragraph(step.text, formulas: formulas)
     }
 
-    private static func structuredTable(_ structure: PaperTable, caption: String?,
+    static func structuredTable(_ structure: PaperTable, caption: String?,
                                         formulas: [FormulaOCRResult.Inline],
                                         cellFormulas: (Int, Int) -> [FormulaOCRResult.Inline]) -> String {
         let headers = structure.rows.prefix { $0.role == .header }
         let prefix = caption.map { paragraph($0, formulas: formulas) + "\n\n" } ?? ""
-        if headers.count == 1 && !structure.rows.contains(where: { $0.cells.contains { $0.columnSpan > 1 } }) {
+        if headers.count == 1 && !structure.rows.contains(where: { row in
+            row.cells.contains { $0.columnSpan > 1 || ($0.rowSpan ?? 1) != 1 }
+        }) {
             let lines = structure.rows.enumerated().map { index, row in
                 let cells = row.cells.enumerated().map { column, cell in
                     styledCell(cell, html: false, formulas: cellFormulas(index, column))
@@ -458,10 +480,13 @@ extension PaperDocument {
         func htmlRow(_ index: Int) -> String {
             let row = structure.rows[index]
             let tag = row.role == .data ? "td" : "th"
-            let cells = row.cells.enumerated().map { column, cell in
+            let cells = row.cells.enumerated().compactMap { column, cell -> String? in
+                let height = cell.rowSpan ?? 1
+                guard height != 0 else { return nil }
+                let vertical = height > 1 ? " rowspan=\"\(height)\"" : ""
                 let span = cell.columnSpan > 1 ? " colspan=\"\(cell.columnSpan)\"" : ""
                 let text = styledCell(cell, html: true, formulas: cellFormulas(index, column))
-                return "<\(tag)\(span)>\(text)</\(tag)>"
+                return "<\(tag)\(span)\(vertical)>\(text)</\(tag)>"
             }.joined()
             return "<tr>\(cells)</tr>"
         }

@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import IoomPDF
 
-private let version = "v0.3.9"
+private let version = "v4.0"
 
 private let usage = """
 Usage: ioom-pdf <paper.pdf> [-o <path>] [options]
@@ -10,8 +10,10 @@ Usage: ioom-pdf <paper.pdf> [-o <path>] [options]
   -o, --output PATH       Output file (default: next to the PDF), or - for JSON on stdout
   --format FORMAT         json (default) or markdown (inferred from .md or .markdown)
   --no-ocr                Skip page and chart OCR, including the local fallback
+  --isolate-ocr           Run each Tesseract fallback in a separate process
   --pdfkit-text           Use PDFKit for all text layers
-  --ocr-language TAG      Add a Vision language tag, e.g. en-US or zh-Hans
+  --ocr-language TAG      Add an OCR language tag, e.g. en-US or zh-Hans
+  --ocr-dpi N             Page OCR resolution, 144–600 (default: 216, subject to pixel limits)
   --jobs N                Limit concurrent page parsing (default: automatic)
   --text-only             Skip detection and rendering of visual blocks
   --latex                 Recognize formulas with the installed local OCR module
@@ -53,6 +55,7 @@ private func run(arguments: [String]) throws {
     var explicitFormat: OutputFormat?
     var markdownOption: String?
     var options = MarkdownOptions()
+    options.parse.reuseTesseract = true
     var useLatex = false
     var mathRoot: URL?
     var arguments = arguments.makeIterator()
@@ -91,6 +94,11 @@ private func run(arguments: [String]) throws {
                 throw ArgumentError(message: "--figure-format requires auto, pdf or png.")
             }
             options.figureFormat = format
+        case "--ocr-dpi":
+            guard let value = arguments.next(), let dpi = Double(value), (144...600).contains(dpi) else {
+                throw ArgumentError(message: "--ocr-dpi requires a number from 144 to 600.")
+            }
+            options.parse.ocrDPI = dpi
         case "--ocr-language":
             guard let value = arguments.next(), !value.hasPrefix("-"), !value.isEmpty else {
                 throw ArgumentError(message: "--ocr-language requires a language tag.")
@@ -101,6 +109,7 @@ private func run(arguments: [String]) throws {
                 throw ArgumentError(message: "--jobs requires a positive integer.")
             }
             options.parse.maxConcurrentPages = count
+        case "--isolate-ocr": options.parse.reuseTesseract = false
         case "--no-ocr": options.parse.useOCR = false
         case "--pdfkit-text": options.parse.useDirectText = false
         case "--latex": useLatex = true
@@ -141,11 +150,11 @@ private func run(arguments: [String]) throws {
             throw ArgumentError(message: "--latex requires visual detection. Remove --text-only.")
         }
         options.formulaOCR = try localFormulaOCR(root: mathRoot)
-        if options.parse.useOCR {
-            let installed = ["/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract"]
-            options.parse.tesseractFallback = installed.first(where: FileManager.default.isExecutableFile(atPath:))
-                .map { URL(fileURLWithPath: $0) }
-        }
+    }
+    if options.parse.useOCR {
+        let installed = ["/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract"]
+        options.parse.tesseractFallback = installed.first(where: FileManager.default.isExecutableFile(atPath:))
+            .map { URL(fileURLWithPath: $0) }
     }
     let destination = output ?? input.deletingPathExtension().appendingPathExtension(format.fileExtension)
     let clock = ContinuousClock()
@@ -220,7 +229,7 @@ private func writeJSON(_ document: PaperDocument, to output: URL?, options: Pars
 private func reportDiagnostics(ocrErrors: [Int: String], emptyPages: Int) {
     if let first = ocrErrors.keys.min(), let error = ocrErrors[first] {
         let pages = ocrErrors.keys.sorted().map { String($0 + 1) }.joined(separator: ", ")
-        writeError("OCR failed on pages \(pages). Their text may be incomplete. \(error)")
+        writeError("OCR incomplete on pages \(pages). Their text may be incomplete. \(error)")
     }
     if emptyPages > 0 { writeError("\(emptyPages) pages yielded no content.") }
 }

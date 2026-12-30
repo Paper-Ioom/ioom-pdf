@@ -20,10 +20,12 @@ extension PageLayout {
 
     /// Look for two separate fraction bars on the same row. Each must
     /// have clear space on both sides vertically, then ink above and below.
-    func hasAdjacentFractions(in image: CGImage, bounds: CGRect) -> Bool {
+    func hasAdjacentFractions(in image: CGImage, bounds: CGRect,
+                              anchors: (CGRect, CGRect)? = nil) -> Bool {
         guard image.bitsPerPixel == 8, let data = image.dataProvider?.data,
               let bytes = CFDataGetBytePtr(data), CFDataGetLength(data) >= image.bytesPerRow * image.height,
               size.width > 0, size.height > 0 else { return false }
+        defer { withExtendedLifetime(data) {} }
         let sx = CGFloat(image.width) / size.width, sy = CGFloat(image.height) / size.height
         let x0 = max(0, Int(bounds.minX * sx)), x1 = min(image.width, Int(bounds.maxX * sx))
         let y0 = max(0, Int(bounds.minY * sy)), y1 = min(image.height, Int(bounds.maxY * sy))
@@ -41,6 +43,10 @@ extension PageLayout {
                 while x < x1 && row[x] < 155 { x += 1 }
                 let width = CGFloat(x - start) / sx
                 guard width >= bodyHeight * 1.3, width <= bodyHeight * 4 else { continue }
+                if let anchors {
+                    let center = CGPoint(x: CGFloat(start + x) / (2 * sx), y: (CGFloat(y) + 0.5) / sy)
+                    guard (bars == 0 ? anchors.0 : anchors.1).contains(center) else { continue }
+                }
                 func hasInk(_ rowIndex: Int) -> Bool {
                     let probe = bytes.advanced(by: rowIndex * image.bytesPerRow)
                     return (start..<x).contains { probe[$0] < 155 }
@@ -58,9 +64,7 @@ extension PageLayout {
     /// Text OCR often reports a fraction as several isolated words and misses
     /// its bar. Use printed margin tags as anchors, then measure the actual ink.
     func scannedEquations(in image: CGImage, outside visuals: [PaperBlock]) -> [PaperBlock] {
-        guard image.bitsPerPixel == 8, let data = image.dataProvider?.data,
-              let bytes = CFDataGetBytePtr(data), CFDataGetLength(data) >= image.bytesPerRow * image.height,
-              size.width > 0, size.height > 0 else { return [] }
+        guard image.bitsPerPixel == 8, size.width > 0, size.height > 0 else { return [] }
         let page = CGRect(origin: .zero, size: size)
         let tags = sourceLines.compactMap { line -> PaperEquationNumber? in
             guard line.bounds.maxX > size.width * 0.36, page.contains(line.bounds),
@@ -68,7 +72,11 @@ extension PageLayout {
                   let value = Self.equationNumber(line.text), line.text == "(\(value))" else { return nil }
             return PaperEquationNumber(value: value, bounds: line.bounds)
         }
-        guard !tags.isEmpty else { return [] }
+        // On pages without equation tags there is no need for a page-sized
+        // provider copy. Keep the backing bytes alive throughout the search.
+        guard !tags.isEmpty, let data = image.dataProvider?.data,
+              let bytes = CFDataGetBytePtr(data), CFDataGetLength(data) >= image.bytesPerRow * image.height else { return [] }
+        defer { withExtendedLifetime(data) {} }
         let sx = CGFloat(image.width) / size.width, sy = CGFloat(image.height) / size.height
         let prose = sourceLines.filter { line in
             let words = line.text.split(whereSeparator: { !$0.isLetter })

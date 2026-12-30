@@ -19,6 +19,9 @@ private let chapterLabel = try! NSRegularExpression(pattern: #"^(?:CHAPTER|PART|
 private let contentsEntry = try! NSRegularExpression(
     pattern: #"(?i)^(?:chapter|section|part)\s+\S+\s|\.{3,}|…|[ ]\|[ ]\d{1,4}$"#
 )
+private let equationCitation = try! NSRegularExpression(
+    pattern: #"\bEq(?:uation)?s?\.?\s*\([A-Z]?\.?\d+(?:\.\d+)*[a-z]?\)"#, options: .caseInsensitive
+)
 private let publicationDate = try! NSRegularExpression(
     pattern: #"^(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+(?:\d{1,2},?\s+)?\d{4}$"#,
     options: .caseInsensitive
@@ -312,6 +315,12 @@ extension PageLayout {
                             && (depth > 0 || (freeAbove || topOfPage) && freeBelow
                                 || insetNumber && position == 0 && !endsSentence
                                    && (after ?? 0) > 1 && (next?.bounds.minX ?? box.minX) < box.minX - 5)
+                        // A sentence after a display can be larger than the
+                        // references below it, without being a section title.
+                        if !numbered, !named, !bold, endsSentence, text.hasSuffix(")."),
+                           equationCitation.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+                            continue
+                        }
                         let standalone = emphasized && (freeAbove || freeBelow || overlapping)
                             && (!endsSentence || larger || named)
                             && (box.height < bodyHeight * 2.35 || short || text.count <= 42)

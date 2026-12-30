@@ -1,0 +1,446 @@
+{
+  "logging": {
+    "path": "usr/share/man/man5/sudoers.5",
+    "sha256": "86e73b86f13bf2d8f858cca5348c81b3385f2b5efc041c8b374d7eafdda55c8d",
+    "page": 55,
+    "family": "manual",
+    "producer": "mandoc",
+    "tables": [
+      {
+        "box": [68, 156.33, 360, 395],
+        "rows": 6,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Type"],
+          [1, 2, "Flag"],
+          [1, 3, "Description"],
+          [2, 1, "terminal input"],
+          [2, 2, "log_ttyin"],
+          [3, 1, "terminal output"],
+          [3, 2, "log_ttyout"],
+          [4, 1, "standard input"],
+          [4, 2, "log_stdin"],
+          [5, 1, "standard output"],
+          [5, 2, "log_stdout"],
+          [6, 1, "standard error"],
+          [6, 2, "log_stderr"]
+        ]
+      }
+    ],
+    "mandoc_sha256": "fa2e70096e303eca3f8c0f45f07dd28834ab76fabbb163f722cf5e7f92a3d5a3"
+  },
+  "compatibility": {
+    "path": "usr/share/man/man5/compat.5",
+    "sha256": "8ee43e3dfd2f9e567271ff4e95da8d651a9ab6c4f46cb37caf536df1d26bb71d",
+    "page": 2,
+    "family": "manual",
+    "producer": "mandoc",
+    "tables": [
+      {
+        "box": [139.67, 372.67, 536.67, 517.33],
+        "rows": 5,
+        "cols": 5,
+        "colspans": [
+          [3, 3, 3]
+        ],
+        "checks": [
+          [1, 1, "user defines"],
+          [1, 2, "deployment target"],
+          [1, 3, "namespace"],
+          [1, 4, "conformance"],
+          [1, 5, "suffix"],
+          [2, 1, "(none)"],
+          [2, 2, "(any)"],
+          [2, 3, "full"],
+          [2, 4, "SUSv3 conformance"],
+          [2, 5, "(none)"],
+          [3, 1, "_NONSTD_SOURCE"],
+          [3, 2, "(any)"],
+          [3, 3, "(error)"],
+          [4, 1, "_DARWIN_C_SOURCE"],
+          [4, 2, "(any)"],
+          [4, 3, "full"],
+          [5, 1, "_POSIX_C_SOURCE"],
+          [5, 2, "(any)"],
+          [5, 3, "strict"]
+        ]
+      }
+    ],
+    "mandoc_sha256": "834ce80b62d8c82b307426d343f18509611d1efbe089ac3f10fe0e538d424126"
+  },
+  "diagnostics": {
+    "path": "usr/share/man/man1/tput.1",
+    "sha256": "163128edf6378e660be82d4d17aa3a5528b4c8f4364a56622789ca712cd663b5",
+    "page": 5,
+    "family": "manual",
+    "producer": "mandoc",
+    "tables": [
+      {
+        "box": [68, 187, 384.33, 423],
+        "rows": 7,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "exit code"],
+          [1, 2, "error message"],
+          [2, 1, "0"],
+          [3, 1, "1"],
+          [4, 1, "2"],
+          [4, 2, "usage error"],
+          [5, 1, "3"],
+          [6, 1, "4"],
+          [7, 1, ">4"]
+        ]
+      }
+    ],
+    "mandoc_sha256": "4a71c4440c7d95498e230b62c4aaf8038f74c67cdcafc5f6517d572f0beb68a5"
+  },
+  "trace": {
+    "path": "Applications/Xcode.app/Contents/Developer/usr/share/man/man5/ktrace.5",
+    "sha256": "a4be1bbb826e3468c4eebcf2ccf06078d5b43a2d8b140b3f8292052c55ed0e21",
+    "page": 1,
+    "family": "manual",
+    "producer": "mandoc",
+    "tables": [
+      {
+        "box": [265.33, 372.67, 377, 532.67],
+        "rows": 5,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "size"],
+          [1, 2, "name"],
+          [2, 1, "4"],
+          [2, 2, "tag"],
+          [3, 1, "2"],
+          [3, 2, "major version"],
+          [4, 1, "2"],
+          [4, 2, "minor version"],
+          [5, 1, "8"],
+          [5, 2, "data size"]
+        ]
+      }
+    ],
+    "mandoc_sha256": "0d582b36e5f9c16072cf3409d957d3c4533e9908c4794a4cc48c7250df46cbd6"
+  },
+  "fields": {
+    "path": "Applications/Xcode.app/Contents/Developer/usr/share/man/man1/git-status.1",
+    "sha256": "625489d3b93cfb35d1298a08a99e04e0601ee31da77d96e9f3618343965df59c",
+    "page": 11,
+    "family": "manual",
+    "producer": "mandoc",
+    "tables": [
+      {
+        "box": [90, 142, 295.33, 671],
+        "rows": 11,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Field"],
+          [1, 2, "Meaning"],
+          [2, 1, "<XY>"],
+          [3, 1, "<sub>"],
+          [4, 1, "<m1>"],
+          [5, 1, "<m2>"],
+          [6, 1, "<m3>"],
+          [7, 1, "<mW>"],
+          [8, 1, "<h1>"],
+          [9, 1, "<h2>"],
+          [10, 1, "<h3>"],
+          [11, 1, "<path>"],
+          [11, 2, "The pathname."]
+        ]
+      }
+    ],
+    "mandoc_sha256": "2c9a8393014afb873b976da3594a06621e8ab28824b8530c6796ac15b836c198"
+  },
+  "record": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/hitreport/figures/scan-record.pdf",
+    "sha256": "cd4f4292fd0f48a940a4b9ff5d7cad5079c6e85475d694b017f3a6642db8bdba",
+    "page": 1,
+    "family": "chinese",
+    "producer": "Word 2016",
+    "tables": [
+      {
+        "box": [89.67, 123, 511.33, 742.33],
+        "rows": 4,
+        "cols": 6,
+        "colspans": [
+          [2, 2, 5],
+          [3, 2, 5],
+          [4, 2, 5]
+        ],
+        "checks": [
+          [1, 1, "学生姓名"],
+          [1, 3, "学号"],
+          [1, 5, "班级"],
+          [2, 1, "论文题目"],
+          [3, 1, "主要内容以及进度安排"],
+          [4, 1, "中期考核意见"]
+        ]
+      }
+    ]
+  },
+  "references": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/seuthesix/rules.pdf",
+    "sha256": "81cb88bbbc5f0ec18ef21be1c07294eea2d1d7b4fee5cd2d254aed4dc9fb7f7c",
+    "page": 5,
+    "family": "chinese",
+    "producer": "Word 2013",
+    "tables": [
+      {
+        "box": [54.33, 408.33, 541, 475.67],
+        "rows": 2,
+        "cols": 11,
+        "colspans": [],
+        "checks": [
+          [1, 1, "参考文献类型"],
+          [1, 2, "期刊文章"],
+          [1, 3, "专著"],
+          [1, 4, "论文集"],
+          [1, 5, "学位论文"],
+          [1, 6, "专利"],
+          [1, 7, "标准"],
+          [1, 8, "报纸文章"],
+          [1, 9, "报告"],
+          [1, 10, "资料汇编"],
+          [1, 11, "其他文献"],
+          [2, 1, "类型标志"],
+          [2, 2, "J"],
+          [2, 3, "M"],
+          [2, 4, "C"],
+          [2, 5, "D"],
+          [2, 6, "P"],
+          [2, 7, "S"],
+          [2, 8, "N"],
+          [2, 9, "R"],
+          [2, 10, "G"],
+          [2, 11, "Z"]
+        ]
+      },
+      {
+        "box": [83.33, 565.33, 507, 594.33],
+        "rows": 2,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "电子参考文献类型"],
+          [1, 2, "数据库"],
+          [1, 3, "计算机程序"],
+          [1, 4, "电子公告"],
+          [2, 1, "电子文献类型标志"],
+          [2, 2, "DB"],
+          [2, 3, "CP"],
+          [2, 4, "EB"]
+        ]
+      }
+    ]
+  },
+  "parameters": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/luatex-cn/luatex-cn-wiki-zh.pdf",
+    "sha256": "e90fc22ab9de5b6d731bc5abc7d8c32042d5d9758e6dc5808a0d93c8c2f0cae2",
+    "page": 70,
+    "family": "chinese",
+    "producer": "WeasyPrint 68.1",
+    "tables": [
+      {
+        "box": [76.67, 56.67, 518.67, 770.67],
+        "rows": 19,
+        "cols": 6,
+        "colspans": [],
+        "checks": [
+          [1, 1, "参数"],
+          [1, 2, "简体"],
+          [1, 3, "繁体"],
+          [1, 4, "类型"],
+          [1, 5, "默认值"],
+          [1, 6, "说明"],
+          [2, 1, "n-char-per-col"],
+          [2, 4, "整数"],
+          [2, 5, "0"],
+          [3, 1, "grid-width"],
+          [3, 2, "格宽"],
+          [3, 3, "格寬"],
+          [3, 4, "度量"],
+          [3, 5, "1.5em"],
+          [3, 6, "字格宽度"],
+          [4, 1, "grid-height"],
+          [4, 5, "1.2em"],
+          [5, 1, "font-size"],
+          [5, 5, "12pt"],
+          [6, 1, "font"],
+          [7, 1, "font-features"],
+          [8, 1, "font-color"],
+          [9, 1, "vertical-align"],
+          [9, 5, "center"],
+          [10, 1, "height"],
+          [11, 1, "layout-mode"],
+          [12, 1, "spacing-col"],
+          [13, 1, "line-spacing"],
+          [14, 1, "page-columns"],
+          [15, 1, "banxin-ratio"],
+          [16, 1, "border"],
+          [17, 1, "border-thickness"],
+          [18, 1, "border-color"],
+          [18, 5, "black"],
+          [19, 1, "border-padding-top"]
+        ]
+      }
+    ]
+  },
+  "andika": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/fonts/andika/features.pdf",
+    "sha256": "20626fe13966e8cfdff1073cd1ab502e3d44b0ac85adf36f5bfab4540b0028b9",
+    "page": 1,
+    "family": "digital",
+    "producer": "Cairo",
+    "tables": [
+      {
+        "box": [80.33, 438.33, 515, 508],
+        "rows": 3,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Feature"],
+          [1, 2, "Sample"],
+          [1, 3, "Feature setting"],
+          [2, 1, "Standard"],
+          [2, 3, "smcp=0"],
+          [3, 1, "Small caps"],
+          [3, 3, "smcp=1"]
+        ]
+      },
+      {
+        "box": [80.33, 578.67, 515, 648.33],
+        "rows": 3,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Feature"],
+          [1, 2, "Sample"],
+          [1, 3, "Feature setting"],
+          [2, 1, "Standard"],
+          [2, 3, "c2sc=0"],
+          [3, 1, "Small caps"],
+          [3, 3, "c2sc=1"]
+        ]
+      }
+    ]
+  },
+  "libertinus": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/fonts/libertinus-fonts/Opentype-Features.pdf",
+    "sha256": "2a2249040406dacd0a4ad891d953b7bcfa203a9b1c20af4cbbe86563f4635670",
+    "page": 1,
+    "family": "digital",
+    "producer": "LibreOffice",
+    "tables": [
+      {
+        "box": [56.33, 150, 539, 767],
+        "rows": 19,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Feature"],
+          [1, 2, "Tag"],
+          [1, 3, "Input/Output"],
+          [2, 1, "Small Capitals"],
+          [2, 2, "smcp"],
+          [3, 1, "Capitals to Small Caps"],
+          [3, 2, "c2sc"],
+          [5, 1, "Case Sensitive Forms"],
+          [5, 2, "case"],
+          [7, 1, "Historical Ligatures"],
+          [7, 2, "hlig"],
+          [8, 1, "Discretionary Ligatures"],
+          [8, 2, "dlig"],
+          [10, 1, "Fractions"],
+          [10, 2, "frac"],
+          [13, 1, "Slashed Zero"],
+          [13, 2, "zero"],
+          [15, 1, "Proportional Numbers"],
+          [15, 2, "pnum"],
+          [17, 1, "Oldstyle Figures"],
+          [17, 2, "onum"],
+          [19, 1, "Stylistic Alternates"],
+          [19, 2, "salt"]
+        ]
+      }
+    ]
+  },
+  "harfbuzz": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/luatex/base/graphics/luaharfbuzz.pdf",
+    "sha256": "63e1df8c11eab4a844e5225fb92c35c4a1317cd3d662f70f87b2999333ca982d",
+    "page": 4,
+    "family": "digital",
+    "producer": "Chromium",
+    "tables": [
+      {
+        "box": [49.33, 29, 547, 365.33],
+        "rows": 21,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "ot.NAME_ID_DESIGNER"],
+          [1, 2, "Wraps HB_OT_NAME_ID_DESIGNER"],
+          [2, 1, "ot.NAME_ID_DESCRIPTION"],
+          [2, 2, "Wraps HB_OT_NAME_ID_DESCRIPTION"],
+          [3, 1, "ot.NAME_ID_VENDOR_URL"],
+          [4, 1, "ot.NAME_ID_DESIGNER_URL"],
+          [5, 1, "ot.NAME_ID_LICENSE"],
+          [6, 1, "ot.NAME_ID_LICENSE_URL"],
+          [17, 1, "ot.NAME_ID_INVALID"],
+          [21, 1, "ot.LAYOUT_NO_VARIATIONS_INDEX"]
+        ]
+      }
+    ]
+  },
+  "offering": {
+    "path": "Applications/MATLAB_R2026b.app/help/pdf_doc/offering/offering.pdf",
+    "sha256": "5f9a5ef0ff5b5922e7a42f13ad56a6ed2b2737189b01c0051eab0ea052b9f633",
+    "page": 7,
+    "family": "control",
+    "producer": "Word",
+    "tables": []
+  },
+  "agreement": {
+    "path": "Applications/Xmind.app/Contents/Resources/app.asar.unpacked/static/license/license.pdf",
+    "sha256": "6a4a1e16855a1620fae5bffb00a5d403ab04baac173e6f516857f08c7c175625",
+    "page": 2,
+    "family": "control",
+    "producer": "Word",
+    "tables": []
+  },
+  "guide": {
+    "path": "Applications/wpsoffice.app/Contents/Resources/office6/mui/default/resource/documents/Get Started with WPS Office.pdf",
+    "sha256": "b716ed1f9e6b901321f03d41f3819e2d15221d931de79e4f1bd7559fa98a5d8c",
+    "page": 3,
+    "family": "control",
+    "producer": "InDesign",
+    "tables": []
+  },
+  "cover": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/bjfuthesis/example/contents/cover.pdf",
+    "sha256": "8e1d55767bfd6a76e50e21390809f37a2fa4a554d894ad818d2a406929c7b770",
+    "page": 2,
+    "family": "control",
+    "producer": "Word",
+    "tables": []
+  },
+  "changelog": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/fonts/fira/Fira_4_3_Change_Log.pdf",
+    "sha256": "ab4d547a0d25d27e9978f1cbb2d44aa72c9783bcbaa858bb5161b975acd66194",
+    "page": 3,
+    "family": "control",
+    "producer": "LibreOffice",
+    "tables": []
+  },
+  "specimen": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/fonts/roboto/RobotoSpecimenBook.pdf",
+    "sha256": "b32a8fcd817881ea7f102f5cafd82afdcf7c2d07d87ccd970ed221169f9d6c75",
+    "page": 6,
+    "family": "control",
+    "producer": "InDesign",
+    "tables": []
+  }
+}

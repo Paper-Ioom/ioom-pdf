@@ -9,7 +9,7 @@ public struct PaperBlock: Codable {
     public enum Kind: String, Codable {
         case heading, paragraph, figure, table, equation, algorithm, footnote
         case byline, affiliation, sidebar
-        /// The original scan to display when OCR cannot read this page.
+        /// Source preview for an image-only page without recognized text.
         case scannedPage
     }
 
@@ -19,7 +19,7 @@ public struct PaperBlock: Codable {
     public let text: String?
     public let headingLevel: Int?
     public let captionBounds: CGRect?
-    public let tableRows: [[String]]?
+    public private(set) var tableRows: [[String]]?
     public let note: String?
     public let noteBounds: CGRect?
     public let equationNumbers: [PaperEquationNumber]?
@@ -27,7 +27,16 @@ public struct PaperBlock: Codable {
     /// Use bounds for a complete source preview, including the number.
     public internal(set) var equationBodyBounds: CGRect?
     public let algorithmLines: [PaperAlgorithmLine]?
-    public let table: PaperTable?
+    public private(set) var table: PaperTable?
+
+    mutating func replaceTable(_ result: PaperTable) {
+        table = result
+        tableRows = result.rectangularRows
+    }
+
+    /// Panels in reading order, when one caption covers independent grids.
+    /// Ordinary tables keep using table and tableRows.
+    public let tablePanels: [PaperTablePanel]?
     public let footnoteMarker: String?
     // Page assembly only. These values are deliberately absent from an article export.
     private(set) var endsInSoftHyphen = false
@@ -37,14 +46,15 @@ public struct PaperBlock: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case kind, bounds, text, headingLevel, captionBounds, tableRows, note, noteBounds
-        case equationNumbers, equationBodyBounds, algorithmLines, table, footnoteMarker
+        case equationNumbers, equationBodyBounds, algorithmLines, table, tablePanels, footnoteMarker
     }
 
     init(_ kind: Kind, bounds: CGRect, text: String? = nil,
          headingLevel: Int? = nil, captionBounds: CGRect? = nil, tableRows: [[String]]? = nil,
          note: String? = nil, noteBounds: CGRect? = nil, endsInSoftHyphen: Bool = false,
          equationNumbers: [PaperEquationNumber]? = nil, algorithmLines: [PaperAlgorithmLine]? = nil,
-         table: PaperTable? = nil, footnoteMarker: String? = nil, startsArticle: Bool = false,
+         table: PaperTable? = nil, tablePanels: [PaperTablePanel]? = nil,
+         footnoteMarker: String? = nil, startsArticle: Bool = false,
          sourceLines: [TextLine]? = nil) {
         self.kind = kind
         self.bounds = bounds
@@ -58,6 +68,7 @@ public struct PaperBlock: Codable {
         self.equationNumbers = equationNumbers
         self.algorithmLines = algorithmLines
         self.table = table
+        self.tablePanels = tablePanels
         self.footnoteMarker = footnoteMarker
         self.startsArticle = startsArticle
         self.sourceLines = sourceLines
@@ -96,8 +107,13 @@ public struct ParseOptions: Sendable {
     public var maxConcurrentPages: Int?
     /// Try simple horizontal text in Core Graphics before requesting PDFKit selections.
     public var useDirectText: Bool
-    /// Optional local Tesseract executable for English scans when Vision is unavailable.
+    /// Optional local Tesseract executable for English or Chinese scans when Vision is unavailable.
     public var tesseractFallback: URL? = nil
+    /// Allow reuse of the matching Homebrew Tesseract 5 library across page and region reads.
+    /// Disabled by default so embedding apps retain subprocess isolation.
+    public var reuseTesseract = false
+    /// Requested resolution for page OCR, subject to the renderer's pixel limits.
+    public var ocrDPI: Double = 216
 
     public init(useOCR: Bool = true, detectVisuals: Bool = true, recognitionLanguages: [String] = [],
                 maxConcurrentPages: Int? = nil, useDirectText: Bool = true) {
@@ -182,9 +198,9 @@ public final class PaperDocument {
         let automatic = count < 6 ? 1 : min(6, (count + 2) / 3)
         let workers = max(1, min(options.maxConcurrentPages ?? automatic, count, cpus))
         let frontMetadata = (title: metadata?.title, author: metadata?.author)
-        // A full scan holds a 216 dpi image through footnote recognition.
-        // Keep its previous concurrency budget when adding text readers.
-        let scanLimit = min(4, max(1, count / 4))
+        // A full scan retains a grayscale image through footnote recognition.
+        // Limit simultaneous large rasters unless the caller sets an explicit budget.
+        let scanLimit = min(options.ocrDPI > 216 ? 2 : 4, max(1, count / 4))
         let scanSlots = options.useOCR && options.maxConcurrentPages == nil && workers > scanLimit
             ? DispatchSemaphore(value: scanLimit) : nil
         let reference = options.detectVisuals || (workers > 1 && options.useOCR) ? document.documentRef : nil
@@ -202,6 +218,10 @@ public final class PaperDocument {
         }
         let rasterCosts = workers > 1 ? rasterPlan?.map { $0?.schedulingCost ?? 0 } ?? [] : []
         let work = PageWork(count: count, rasterCosts: rasterCosts, preparesAnalysis: !maskPages.isEmpty)
+        // A single page can also require several local reads. Keep those on
+        // the same lazy session as its full-page pass when reuse is enabled.
+        let sessions = options.useOCR && options.reuseTesseract
+            ? options.tesseractFallback.map(TesseractSession.Pool.init) : nil
         let readAvailable: @Sendable (PaperDocument) -> Void = { reader in
             var preferred: [Int] = []
             while let index = work.takeSample() {
@@ -229,6 +249,8 @@ public final class PaperDocument {
                 warmed = (index, native)
             }
             let margins = work.repeatedMargins()
+            let renderSource = options.useOCR && count > 1
+                ? ScanOCR.RenderSource(data: reader.data, pageCount: count) : nil
             var analysisReader: PDFOpaqueMaskAnalysis.Reader?
             var openedAnalysis = maskPages.isEmpty
             while let (index, lines) = work.takePage(preferred: &preferred, warmed: &warmed) {
@@ -241,7 +263,8 @@ public final class PaperDocument {
                     try reader.readPage(at: index, options: options, margins: margins,
                                         recognizeFront: index == 0, frontMetadata: frontMetadata,
                                         preparedLines: lines,
-                                        rasterResources: resources, analysisReader: analysisReader, scanSlots: scanSlots)
+                                        rasterResources: resources, analysisReader: analysisReader, scanSlots: scanSlots,
+                                        sessions: sessions, renderSource: renderSource)
                 }, at: index)
             }
         }
@@ -270,7 +293,8 @@ public final class PaperDocument {
     private func readPage(at index: Int, options: ParseOptions, margins: Set<RunningLine>, recognizeFront: Bool,
                           frontMetadata: (title: String?, author: String?) = (nil, nil),
                           preparedLines: NativePageText? = nil, rasterResources: PDFRasterResources? = nil,
-                          analysisReader: PDFOpaqueMaskAnalysis.Reader? = nil, scanSlots: DispatchSemaphore? = nil)
+                          analysisReader: PDFOpaqueMaskAnalysis.Reader? = nil, scanSlots: DispatchSemaphore? = nil,
+                          sessions: TesseractSession.Pool? = nil, renderSource: ScanOCR.RenderSource? = nil)
         throws -> ParsedPage {
         try autoreleasepool {
             let (page, geometry) = try sourcePage(at: index)
@@ -290,10 +314,15 @@ public final class PaperDocument {
             if needsScan {
                 scanSlots?.wait()
                 do {
+                    let session = sessions?.take()
+                    defer { if let session { sessions?.release(session) } }
                     let recognized = try ScanOCR.recognize(geometry, languages: options.recognitionLanguages,
-                                                           fallback: options.tesseractFallback)
+                                                           fallback: options.tesseractFallback, dpi: options.ocrDPI,
+                                                           detectTables: options.detectVisuals, session: session,
+                                                           renderSource: renderSource)
                     let recognizedLines = recognized.lines
                     if !recognizedLines.isEmpty {
+                        ocrError = recognized.partialError
                         scan = recognized
                         lines = recognizedLines
                         usedOCR = true
@@ -306,6 +335,13 @@ public final class PaperDocument {
                                           usedOCR: false, ocrError: ocrError, margins: nil, readingBands: []), nil, [])
                     }
                 }
+            }
+            if options.detectVisuals, lines.isEmpty, PDFImagePlacements.scanDPI(on: geometry) > 0 {
+                // An image-only page still has content if recognition was
+                // disabled or returned no text without raising an error.
+                let preview = PaperBlock(.scannedPage, bounds: geometry.bounds)
+                return (PaperPage(index: index, size: geometry.size, blocks: [preview],
+                                  usedOCR: false, ocrError: nil, margins: nil, readingBands: []), nil, [])
             }
             let removed = lines.filter { line in
                 RunningLine(line, size: geometry.size).map(margins.contains) ?? false
@@ -368,9 +404,11 @@ public final class PaperDocument {
                 bylineBand = nil
             }
             let visuals = options.detectVisuals ? try layout.findVisuals(
-                geometry: geometry, scan: scan?.image, cellText: usedOCR ? nil : { page.selection(for: geometry.pdfRect($0))?.string },
+                geometry: geometry, scan: scan?.image, scannedTables: scan?.tables ?? [],
+                recoverPrintedHan: scan?.recoverPrintedHan ?? false,
+                cellText: usedOCR ? nil : { page.selection(for: geometry.pdfRect($0))?.string },
                 characters: usedOCR ? nil : readCharacters, tableCharacters: usedOCR ? nil : readRegionCharacters,
-                hasContentsTitle: hasContentsTitle,
+                hasContentsTitle: hasContentsTitle, frontTitle: front?.front.title?.regions.first?.bounds,
                 marks: marks, rasterResources: rasterResources, analysis: analysis
             ) : []
             var chartTitles: [PaperBlock] = []

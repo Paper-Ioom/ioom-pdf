@@ -1,0 +1,718 @@
+{
+  "leading": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/zhlineskip/zhlineskip.pdf",
+    "sha256": "c2ebbb8aae04bc08a27d5663cf3ce7f0e5af1c38c379fdd482706ddf422735e4",
+    "page": 4,
+    "family": "chinese",
+    "producer": "XeTeX 0.999991",
+    "tables": [
+      {
+        "rows": 6,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "文档类选项"],
+          [1, 2, "正文基础行距"],
+          [1, 3, "脚注基础行距"],
+          [2, 1, "zihao=5"],
+          [2, 2, "1.2"],
+          [2, 3, "1.2"],
+          [3, 1, "zihao=-4"],
+          [3, 2, "1.2"],
+          [3, 3, "1.2"],
+          [4, 1, "10pt"],
+          [4, 2, "12/10"],
+          [4, 3, "9.5/8"],
+          [5, 1, "11pt"],
+          [5, 2, "13.6/10.95"],
+          [5, 3, "11/9"],
+          [6, 1, "12pt"],
+          [6, 2, "14.5/12"],
+          [6, 3, "12/10"]
+        ],
+        "box": [
+          190.33,
+          139.67,
+          405.0,
+          248.0
+        ]
+      }
+    ]
+  },
+  "bundle": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/sysuthesis/sysuthesis.pdf",
+    "sha256": "c7fdc21c8a56b318131de51acd7fee5dda72896006517704e6bfa85c2dc4b50e",
+    "page": 2,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "rows": 11,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "名称"],
+          [1, 2, "说明"],
+          [2, 1, "LICENSE"],
+          [2, 2, "许可证文件"],
+          [3, 1, "sysuthesis.cls"],
+          [3, 2, "文档类文件"],
+          [4, 2, "模板源代码"],
+          [5, 2, "模板安装脚本"],
+          [6, 1, "sysuthesis.pdf"],
+          [6, 2, "用户手册（即本文档）"],
+          [7, 1, "sysuthesis-sample.bib"],
+          [8, 1, "sysuthesis-sample.tex"],
+          [9, 1, "sysu-emblem.pdf"],
+          [9, 2, "校徽矢量图"],
+          [10, 1, "sysu-name-cn.pdf"],
+          [10, 2, "中文校名矢量图"],
+          [11, 1, "README.md"],
+          [11, 2, "项目自述文件"]
+        ],
+        "box": [
+          192.67,
+          142.0,
+          480.33,
+          354.67
+        ]
+      }
+    ]
+  },
+  "measurements": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/hitszthesis/hitszthesis-doctor.pdf",
+    "sha256": "610638b08c66d17af4bc2f9089a0deb1530bbf3558b616d5e2af02225ee7d05d",
+    "page": 27,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20200315)",
+    "tables": [
+      {
+        "rows": 4,
+        "cols": 5,
+        "colspans": [],
+        "checks": [
+          [2, 1, "5"],
+          [2, 2, "269.8"],
+          [2, 3, "0.000674"],
+          [2, 4, "1.79"],
+          [2, 5, "0.04089"],
+          [3, 1, "10"],
+          [3, 2, "421.0"],
+          [3, 3, "0.001035"],
+          [3, 4, "3.59"],
+          [3, 5, "0.04089"],
+          [4, 1, "20"],
+          [4, 2, "640.2"],
+          [4, 3, "0.001565"],
+          [4, 4, "7.18"],
+          [4, 5, "0.04089"]
+        ],
+        "box": [
+          189.0,
+          448.67,
+          406.33,
+          518.67
+        ]
+      }
+    ]
+  },
+  "models": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/cqjtuthesis/examples/cqjtuthesis-master.pdf",
+    "sha256": "10ee1407c290a7d2b9a65e91f83caf2b4bb1853e998dacff97dbdfbc9fd9f5c8",
+    "page": 7,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "rows": 4,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "方法类别"],
+          [1, 2, "代表方法"],
+          [1, 3, "预测精度"],
+          [1, 4, "计算复杂度"],
+          [2, 1, "统计模型"],
+          [2, 2, "ARIMA"],
+          [2, 3, "中等"],
+          [2, 4, "低"],
+          [3, 1, "机器学习"],
+          [3, 2, "SVM"],
+          [3, 3, "较高"],
+          [3, 4, "中等"],
+          [4, 1, "深度学习"],
+          [4, 2, "LSTM"],
+          [4, 3, "高"],
+          [4, 4, "高"]
+        ],
+        "box": [
+          179.0,
+          618.67,
+          430.33,
+          690.0
+        ]
+      }
+    ]
+  },
+  "files": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/nwafuthesis/nwafuthesis.pdf",
+    "sha256": "4f0a9dff635750ff09c04594847346bdeb98b1ef7ca71b50c32b734d6d368cf3",
+    "page": 6,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20220710)",
+    "tables": [
+      {
+        "rows": 3,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "文件"],
+          [1, 2, "功能说明"],
+          [2, 1, "nwafuthesis.cls"],
+          [2, 2, "模板文档类"],
+          [3, 1, "nwafuthesis.pdf"],
+          [3, 2, "用户手册"]
+        ],
+        "box": [
+          169.67,
+          355.67,
+          486.67,
+          416.0
+        ]
+      }
+    ]
+  },
+  "chapters": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/bithesis/bithesis-handbook-undergraduate.pdf",
+    "sha256": "cd5f8f9d5d4639799e2c74f73da639d0d2bfc974ec891e6895638c286883ed67",
+    "page": 15,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": [
+      {
+        "rows": 6,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "章节级别"],
+          [1, 2, "关键字"],
+          [2, 1, "章"],
+          [2, 2, "\\chapter"],
+          [3, 1, "节"],
+          [3, 2, "\\section"],
+          [4, 1, "子节"],
+          [4, 2, "\\subsection"],
+          [5, 1, "表格名称"],
+          [5, 2, "\\caption{标题名称}"],
+          [6, 1, "引用标签"],
+          [6, 2, "\\label{引用名称}"]
+        ],
+        "box": [
+          216.0,
+          535.0,
+          379.33,
+          624.33
+        ]
+      }
+    ]
+  },
+  "options": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/install-latex-guide-zh-cn/install-latex-guide-zh-cn.pdf",
+    "sha256": "0e40cebb0c444ab0721ac6bf9ed30731427b8405f323dd859432d0030c90c72a",
+    "page": 34,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20260113)",
+    "tables": [
+      {
+        "rows": 6,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Option"],
+          [1, 2, "Description"],
+          [2, 1, "$synctexoption"],
+          [3, 1, "$fullname"],
+          [4, 1, "$basename"],
+          [5, 1, "$suffix"],
+          [6, 1, "$directory"]
+        ],
+        "box": [
+          72.67,
+          483.0,
+          539.33,
+          593.33
+        ]
+      }
+    ]
+  },
+  "chess": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/chinesechess/chinesechess.pdf",
+    "sha256": "261be95ed57fa19a45213b085d69acbcedb40791959b541b111104682e0fa762",
+    "page": 4,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20211117)",
+    "tables": [
+      {
+        "rows": 8,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "编码"],
+          [1, 2, "红棋"],
+          [1, 3, "编码"],
+          [1, 4, "黑棋"],
+          [2, 1, "K"],
+          [2, 2, "帥"],
+          [2, 3, "k"],
+          [2, 4, "將"],
+          [3, 1, "A"],
+          [3, 2, "仕"],
+          [3, 3, "a"],
+          [3, 4, "士"],
+          [4, 1, "B(E)"],
+          [4, 2, "相"],
+          [4, 3, "b(e)"],
+          [4, 4, "象"],
+          [5, 1, "N(H)"],
+          [5, 2, "马"],
+          [5, 3, "n(h)"],
+          [5, 4, "馬"],
+          [6, 1, "R"],
+          [6, 2, "车"],
+          [6, 3, "r"],
+          [6, 4, "車"],
+          [7, 1, "C"],
+          [7, 2, "炮"],
+          [7, 3, "c"],
+          [7, 4, "炮"],
+          [8, 1, "P"],
+          [8, 2, "兵"],
+          [8, 3, "p"],
+          [8, 4, "卒"]
+        ],
+        "box": [
+          264.33,
+          140.33,
+          402.0,
+          272.67
+        ]
+      }
+    ]
+  },
+  "campus": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/sduthesis/sduthesis-demo.pdf",
+    "sha256": "160f2feff509232978026186d6fc3cc1265405b5b914fb169f01676d5ec3ff5c",
+    "page": 21,
+    "family": "chinese",
+    "producer": "XeTeX 0.99992",
+    "tables": [
+      {
+        "rows": 6,
+        "cols": 5,
+        "colspans": [],
+        "checks": [
+          [1, 2, "中心校区"],
+          [1, 3, "洪家楼校区"],
+          [1, 4, "趵突泉校区"],
+          [1, 5, "千佛山校区"],
+          [2, 1, "饮食"],
+          [2, 2, "超赞"],
+          [2, 3, "赞"],
+          [2, 4, "赞"],
+          [2, 5, "一般"],
+          [3, 1, "住宿"],
+          [3, 2, "比较差"],
+          [3, 3, "很差"],
+          [3, 4, "未知"],
+          [3, 5, "未知"],
+          [4, 2, "兴隆山校区"],
+          [4, 3, "软件园"],
+          [4, 4, "威海校区"],
+          [4, 5, "青岛校区"],
+          [5, 1, "饮食"],
+          [5, 2, "比较差"],
+          [5, 3, "未知"],
+          [5, 4, "未知"],
+          [5, 5, "未知"],
+          [6, 1, "住宿"],
+          [6, 2, "未知"],
+          [6, 3, "未知"],
+          [6, 4, "未知"],
+          [6, 5, "未知"]
+        ],
+        "box": [
+          128.67,
+          284.0,
+          452.67,
+          422.33
+        ]
+      }
+    ]
+  },
+  "repeated": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/nxuthesis/nxuthesis-example.pdf",
+    "sha256": "8551678a29511fcf7c61f36ccaff9ce4c583127de9bb85659bcecfe8e64e6c5e",
+    "page": 11,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20250205)",
+    "tables": [
+      {
+        "rows": 12,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [2, 1, "250"],
+          [2, 2, "88"],
+          [2, 3, "5900"],
+          [2, 4, "1.65"],
+          [7, 1, "250"],
+          [7, 2, "88"],
+          [7, 3, "5900"],
+          [7, 4, "1.65"],
+          [12, 1, "250"],
+          [12, 2, "88"],
+          [12, 3, "5900"],
+          [12, 4, "1.65"]
+        ],
+        "box": [
+          149.33,
+          496.33,
+          460.0,
+          705.33
+        ]
+      }
+    ]
+  },
+  "fonts": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/shtthesis/shtthesis-user-guide.pdf",
+    "sha256": "43f562d420d1cf30688d6a0328419ae37dde7cc2b48fabf130ed3d13b8a025ef",
+    "page": 23,
+    "family": "chinese",
+    "producer": "LuaTeX-1.13.2",
+    "tables": [
+      {
+        "rows": 5,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Windows"],
+          [1, 2, "macOS"],
+          [1, 3, "Linux/UNIX"],
+          [2, 1, "中易宋体"],
+          [2, 2, "华文宋体简体"],
+          [2, 3, "思源宋体 → Fandol 宋体"],
+          [3, 1, "中易黑体"],
+          [3, 2, "华文黑体简体"],
+          [3, 3, "思源黑体 → Fandol 黑体"],
+          [4, 1, "中易楷体"],
+          [4, 2, "华文楷体简体"],
+          [5, 1, "中易仿宋"],
+          [5, 2, "华文仿宋简体"]
+        ],
+        "box": [
+          142.33,
+          474.0,
+          453.0,
+          603.33
+        ]
+      },
+      {
+        "rows": 2,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Serif"],
+          [1, 2, "Sans Serif"],
+          [1, 3, "Typewriter"],
+          [2, 1, "TeX Gyre Termes"],
+          [2, 2, "TeX Gyre Heros"],
+          [2, 3, "TeX Gyre Cursor"]
+        ],
+        "box": [
+          142.67,
+          643.0,
+          452.67,
+          703.33
+        ]
+      }
+    ]
+  },
+  "coverfields": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/beautybook/beautybook-cn.pdf",
+    "sha256": "47ca23fb37fdf8ce6ea19f6a856334c2cb97f3b1a53786df4773c58b7db05abf",
+    "page": 19,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20240305)",
+    "tables": [
+      {
+        "rows": 4,
+        "cols": 6,
+        "colspans": [],
+        "checks": [
+          [1, 1, "信息"],
+          [1, 2, "命令"],
+          [1, 3, "信息"],
+          [1, 4, "命令"],
+          [1, 5, "信息"],
+          [1, 6, "命令"],
+          [2, 1, "标题"],
+          [2, 2, "\\title"],
+          [2, 3, "副标题"],
+          [2, 4, "\\subtitle"],
+          [2, 5, "作者"],
+          [2, 6, "\\author"],
+          [3, 1, "出版社"],
+          [3, 2, "\\pressname"],
+          [3, 3, "版本"],
+          [3, 4, "\\edition"],
+          [3, 5, "封面图"],
+          [3, 6, "\\coverimage"],
+          [4, 1, "徽标"],
+          [4, 2, "\\presslogo"]
+        ],
+        "box": [
+          125.0,
+          316.67,
+          470.33,
+          390.33
+        ]
+      }
+    ]
+  },
+  "editors": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/generic/latex-notes-zh-cn/latex-notes-zh-cn.pdf",
+    "sha256": "b8c93f6793f972a36321065e9fbec4dbda2073d725dd1cb6349855a5e7395cfb",
+    "page": 14,
+    "family": "chinese",
+    "producer": "MiKTeX-dvipdfmx (20080621)",
+    "tables": [
+      {
+        "rows": 4,
+        "cols": 3,
+        "colspans": [],
+        "checks": [
+          [1, 1, "操作系统"],
+          [1, 2, "发行版"],
+          [1, 3, "编辑器"],
+          [2, 1, "Windows"],
+          [2, 2, "MikTeX"],
+          [2, 3, "TeXnicCenter、WinEdt"],
+          [3, 1, "Unix/Linux"],
+          [3, 2, "TeX Live"],
+          [3, 3, "Emacs、vim、Kile"],
+          [4, 1, "Mac OS"],
+          [4, 2, "MacTeX"],
+          [4, 3, "TeXShop"]
+        ],
+        "box": [
+          205.67,
+          490.0,
+          456.33,
+          570.33
+        ]
+      }
+    ]
+  },
+  "punctuation": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/hustthesis/hustthesis.pdf",
+    "sha256": "32a8e91195baed790811918843dc34ba30f2e197794ae146c495d63db05599c7",
+    "page": 72,
+    "family": "chinese",
+    "producer": "xdvipdfmx (20260113)",
+    "tables": [
+      {
+        "rows": 9,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "中文名称"],
+          [1, 2, "英文名称"],
+          [1, 3, "符号"],
+          [1, 4, "Unicode 码位"],
+          [2, 1, "中文顿号"],
+          [2, 2, "Ideographic comma"],
+          [2, 3, "、"],
+          [2, 4, "U+3001"],
+          [3, 1, "中文句号"],
+          [3, 2, "Ideographic full stop"],
+          [3, 3, "。"],
+          [3, 4, "U+3002"],
+          [4, 1, "中文逗号"],
+          [4, 3, "，"],
+          [4, 4, "U+FF0C"],
+          [5, 1, "全角西文句点"],
+          [5, 4, "U+FF0E"],
+          [6, 1, "中文冒号"],
+          [6, 3, "："],
+          [6, 4, "U+FF1A"],
+          [7, 1, "中文分号"],
+          [7, 3, "；"],
+          [7, 4, "U+FF1B"],
+          [8, 1, "中文左圆括号"],
+          [8, 3, "（"],
+          [8, 4, "U+FF08"],
+          [9, 1, "中文右圆括号"],
+          [9, 3, "）"],
+          [9, 4, "U+FF09"]
+        ],
+        "box": [
+          126.33,
+          132.33,
+          469.0,
+          341.0
+        ]
+      }
+    ]
+  },
+  "install": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/xelatex/hithesis/hithesis.pdf",
+    "sha256": "5ae905cf51ddaa2f0310128c457cba335094d5c78efa044a164d1b86b2a35c87",
+    "page": 4,
+    "family": "chinese",
+    "producer": "XeTeX 0.99999",
+    "tables": [
+      {
+        "rows": 5,
+        "cols": 2,
+        "colspans": [],
+        "checks": [
+          [1, 1, "文件（夹）"],
+          [1, 2, "功能描述"],
+          [2, 1, "Makefile"],
+          [2, 2, "Makefile"],
+          [3, 1, "latexmkrc"],
+          [3, 2, "latexmk 配置文件"],
+          [4, 1, "README.md"],
+          [4, 2, "Readme"],
+          [5, 1, "hithesis.pdf"],
+          [5, 2, "用户手册（本文档）"]
+        ],
+        "box": [
+          176.33,
+          72.67,
+          492.33,
+          169.0
+        ]
+      }
+    ]
+  },
+  "packet": {
+    "path": "usr/share/man/man5/pcap-savefile.5",
+    "sha256": "a4f8a1416a2d2fbd1d362cdc9d357a79d546ee44807f0af17fdaa5e15fb267aa",
+    "page": 1,
+    "family": "manual",
+    "producer": "mandoc",
+    "mandoc_sha256": "447f97c882cbd4e92d5d1e2f7bbf1604ad7f956f4ae2225b2be62e64e25abf95",
+    "tables": [
+      {
+        "rows": 6,
+        "cols": 2,
+        "colspans": [
+          [1, 1, 2],
+          [3, 1, 2],
+          [4, 1, 2],
+          [5, 1, 2],
+          [6, 1, 2]
+        ],
+        "checks": [
+          [1, 1, "Magic number"],
+          [2, 1, "Major version"],
+          [2, 2, "Minor version"],
+          [3, 1, "Time zone offset"],
+          [4, 1, "Time stamp accuracy"],
+          [5, 1, "Snapshot length"],
+          [6, 1, "Link-layer header type"]
+        ],
+        "box": [
+          87.33,
+          249.67,
+          237.67,
+          532.67
+        ]
+      }
+    ]
+  },
+  "terminal": {
+    "path": "usr/share/man/man1/captoinfo.1m",
+    "sha256": "86b57b8be71be33705c981cafb5bef867e64a443e0999181a6e5fc6de016dd68",
+    "page": 1,
+    "family": "manual",
+    "producer": "mandoc",
+    "mandoc_sha256": "12e3c2ce2974ae8b0a262ebe525b2b0f77b2019ca389605a002769872be3eb5a",
+    "tables": [
+      {
+        "rows": 5,
+        "cols": 4,
+        "colspans": [],
+        "checks": [
+          [1, 1, "Nonstd name"],
+          [1, 2, "Std name"],
+          [1, 3, "From"],
+          [1, 4, "Terminfo capability"],
+          [2, 1, "BO"],
+          [2, 2, "mr"],
+          [2, 3, "AT&T"],
+          [2, 4, "enter_reverse_mode"],
+          [3, 1, "CI"],
+          [3, 2, "vi"],
+          [3, 3, "AT&T"],
+          [3, 4, "cursor_invisible"],
+          [4, 1, "CV"],
+          [4, 2, "ve"],
+          [4, 3, "AT&T"],
+          [4, 4, "cursor_normal"],
+          [5, 1, "DS"],
+          [5, 2, "mh"],
+          [5, 3, "AT&T"],
+          [5, 4, "enter_dim_mode"]
+        ],
+        "box": [
+          67.67,
+          587.0,
+          291.0,
+          690.0
+        ]
+      }
+    ]
+  },
+  "diagram": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/support/asymptote-by-example-zh-cn/asymptote-by-example-zh-cn.pdf",
+    "sha256": "7193ba41ac50d0984c9143e60f9858f6217dfcd853288ec527c4efa5e6f3d66f",
+    "page": 4,
+    "family": "control",
+    "producer": "xdvipdfmx (0.7.3)",
+    "tables": []
+  },
+  "code": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/support/asymptote-faq-zh-cn/asymptote-faq-zh-cn.pdf",
+    "sha256": "4e73c77b7d298930de121ce9e7dabcc2fc07d7140fac7d4d98e620f1d80920e2",
+    "page": 4,
+    "family": "control",
+    "producer": "xdvipdfmx (0.7.3)",
+    "tables": []
+  },
+  "bibliography": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/elegantpaper/elegantpaper-cn.pdf",
+    "sha256": "8514dadff0f71a05106d98c49b187f48b8de433a8155207d3d2c50c6cca4de83",
+    "page": 4,
+    "family": "control",
+    "producer": "xdvipdfmx (20250410)",
+    "tables": []
+  },
+  "squared": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/xelatex/zitie/zitie-cn.pdf",
+    "sha256": "6ba3f82b10874af3fe76392eae922aace76c2f7b4b235f24720a974021dbf870",
+    "page": 4,
+    "family": "control",
+    "producer": "xdvipdfmx (20210609)",
+    "tables": []
+  },
+  "contents": {
+    "path": "usr/local/texlive/2026/texmf-dist/doc/latex/thuthesis/thuthesis-example.pdf",
+    "sha256": "746a6b0e8e6a371df4aebd086f8fe3944941cf9564cb46efbb04cd6dbe4476e5",
+    "page": 14,
+    "family": "control",
+    "producer": "xdvipdfmx (20250205)",
+    "tables": []
+  }
+}

@@ -46,7 +46,7 @@ class ScanTests(unittest.TestCase):
         model.encoder = Mock()
         model.encoder.run.return_value = [np.zeros((1, 1))]
         model.decoder = Mock()
-        model.decoder.run.return_value = [np.array([[[0., 1., 0.]]])]
+        model.decoder.run.return_value = [np.array([[[0., 20., 0.]]])]
         model.tokenizer = Mock()
         model.tokenizer.decode.return_value = "x=abcdefghi+z" * 2
         self.assertEqual(model._decode(np.zeros((1, 1, 24, 192)), score=True), (None, float("inf")))
@@ -428,6 +428,17 @@ class InlineFormulaTests(unittest.TestCase):
         page.within.assert_called_once_with([0, 5, 10, 10], scripts=False)
         inline_for(item, [page])
         page.within.assert_called_with([0, 5, 10, 10], scripts=True)
+
+    def test_algorithm_line_keeps_its_scripts_without_neighboring_variables(self):
+        page = Page.__new__(Page)
+        page.read_glyphs = lambda: iter([
+            glyph("a", 0, 10, 7),
+            glyph("x", 0, 20), glyph("k", 5, 16, 7), glyph("t", 5, 22, 7),
+            glyph("b", 0, 27, 7),
+        ])
+        item = {"id": "1:2:step:3", "text": "xkt", "regions": [{"page": 0, "rect": [0, 11, 16, 12]}]}
+        formula, = inline_for(item, [page])
+        self.assertEqual((formula["latex"], formula["start"], formula["length"]), ("x^{k}_{t}", 0, 3))
 
     def test_nested_scripts_follow_the_base(self):
         group = [glyph("x", 0, 10), glyph("k", 5, 6, 7),

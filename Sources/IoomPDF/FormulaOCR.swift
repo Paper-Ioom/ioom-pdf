@@ -144,9 +144,7 @@ public struct FormulaOCR {
         if environment["MallocLargeCache"] == nil { environment["MallocLargeCache"] = "0" }
         child.environment = environment
         child.standardOutput = FileHandle.standardError
-        try child.run()
-        let preparation = Result { try prepare() }
-        child.waitUntilExit()
+        let preparation = try child.runOCRWorker { Result { try prepare() } }
         guard child.terminationStatus == 0 else { throw FormulaOCRError.workerFailed(child.terminationStatus) }
         let formulas = try JSONDecoder().decode(FormulaOCRResult.self, from: Data(contentsOf: output))
         try preparation.get()

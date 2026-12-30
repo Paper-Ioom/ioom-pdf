@@ -38,6 +38,19 @@ final class HeadingRecoveryTests: XCTestCase {
         XCTAssertEqual(fallback.blocks.first?.text, "H O W C A N WE HELP?")
     }
 
+    func testEquationCitationBeforeSmallerReferencesStaysInProse() {
+        let text = "We obtain Eqs. (A1), (A2), and (A3)."
+        let lines = [
+            line(text, 60, 655, 235, 10),
+            line("1 A. Researcher, A short title, 2024.", 60, 678, 195, 8),
+            line("2 B. Researcher, A second paper, 2025.", 60, 688, 199, 8)
+        ]
+        let result = PageLayout(lines: lines, size: page).compose(visuals: [], firstPage: false, headingFont: { row in
+            HeadingFont(name: "Regular", size: row.bounds.height, bold: false)
+        })
+        XCTAssertTrue(result.blocks.contains { $0.kind == .paragraph && $0.text?.hasPrefix(text) == true })
+    }
+
     func testBoldStepAndItalicContinuationDoNotPromoteOrdinaryInstructions() {
         let lines = [
             line("1. Sample collection", 78, 96, 148, 12),

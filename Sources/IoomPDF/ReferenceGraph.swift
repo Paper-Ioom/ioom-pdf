@@ -1,6 +1,6 @@
 import Foundation
 
-/// A mention addresses its source paragraph in sections, using UTF-16 offsets.
+/// A mention addresses its source paragraph or figure caption in sections, using UTF-16 offsets.
 /// Each target indexes all mentions that point to it, including grouped citations.
 public struct PaperReferenceGraph: Codable {
     public enum Kind: String, Codable {
@@ -42,16 +42,17 @@ extension PaperReferenceGraph {
     }
 
     private static let object = InformationText.pattern(
-        #"\b(Figs?\.?|Figures?|Tables?|Algorithms?|Formulas?|Eq(?:uation)?s?\.?)\s*[-‐‑]?\s*(?=[(（\dIVXLCDM]|[A-Z]\d)|(公式|算式|式|图|表|算法)\s*(?=[(（\d])"#
+        #"\b(Figs?\.?|Figures?|Tables?|Algorithms?|Formulas?|Eq(?:uation)?s?\.?)\s*[-‐‑]?\s*(?=[(（\dIVXLCDM]|[A-Z]\.?\d)|(公式|算式|式|图|表|算法)\s*(?=[(（\d])"#
     )
+    private static let labelNumber = #"(?:[A-Z]\.?)?\d{1,3}(?:\.\d+)*[a-z]?"#
     private static let value = InformationText.pattern(
-        #"(?:[(（]\s*([A-Z]?\d{1,3}(?:\.\d+)*[a-z]?)\s*[)）]|([A-Z]?\d{1,3}(?:\.\d+)*[a-z]?|[IVXLCDM]+)(?![\p{Latin}\d]))"#
+        #"(?:[(（]\s*(\#(labelNumber))\s*[)）]|(\#(labelNumber)|[IVXLCDM]+)(?![\p{Latin}\d]))"#
     )
     private static let connector = InformationText.pattern(
         #"\s*(?:[,，、]\s*(?:(?:and|or)\s+)?|(?:and|or|to)\s+|和|与|及|至|[-–—])\s*"#
     )
     private static let implied = InformationText.pattern(
-        #"(?:\b(?:in|from|using|by|applying|combining|substituting|plugging|see|satisfies|into|with)\s+|参见|代入|根据|由)([(（]\d{1,3}(?:\.\d+)*[a-z]?[)）])"#
+        #"(?:\b(?:in|from|using|by|applying|combining|substituting|plugging|see|satisfies|into|with)\s+|参见|代入|根据|由)([(（]\#(labelNumber)[)）])"#
     )
 
     private static func objectMentions(_ text: String, scope: Int, section: Int, block: Int,
@@ -167,9 +168,11 @@ extension PaperReferenceGraph {
             let byBlock = Dictionary(grouping: citations[s] ?? [], by: \.blockIndex)
             for (b, item) in blocks.enumerated() {
                 var refs = item.references ?? []
-                if section.kind != .references, item.block.kind == .paragraph, let text = item.block.text {
+                if section.kind != .references, item.block.kind == .paragraph || item.block.kind == .figure,
+                   let text = item.block.text {
                     var links = byBlock[b] ?? []
-                    if !labels.isEmpty {
+                    // The printed figure number is a label, not a mention of itself.
+                    if item.block.kind == .paragraph, !labels.isEmpty {
                         links += objectMentions(text, scope: scopes[s], section: s, block: b, labels: labels)
                     }
                     var end = 0

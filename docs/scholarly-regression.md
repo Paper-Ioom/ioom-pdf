@@ -2,7 +2,7 @@
 
 ## Read references in a client
 
-The optional `PaperArticle.referenceGraph` is part of schema 1 and is independent of LaTeX recognition. Old JSON can omit it. A new parse can also omit it when no targets were identified. Keep the original paragraph text for range lookups.
+The optional `PaperArticle.referenceGraph` is part of schema 1 and is independent of LaTeX recognition. Old JSON can omit it. A new parse can also omit it when no targets were identified. Keep the original block text for range lookups. Bibliography mentions can originate in a paragraph or a figure caption.
 
 - Each entry in `mentions` identifies `sections[sectionIndex].blocks[blockIndex].block.text`. Its `range` is a pair of UTF-16 offsets `[start, length]`. A single mention can point to several target IDs in reading order.
 - Each entry in `targets` has an ID, kind, section and block, PDF regions and an array of zero-based indices into `mentions` called `backlinks`. Use the ID as an opaque key within this article export. For an equation, `equationIndex` indexes the block's `equationNumbers`. Several targets may share one display block. A PDF crop remains addressable when no LaTeX was recovered.
@@ -65,7 +65,7 @@ Use `--math-only` for prior JSON exports that lack the graph. The checker compar
 | Display | 31/44 | 44/44 |
 | Inline | 15/24 | 24/24 |
 
-The six exports contained 474 mentions and 517 links. Of those links, 39 pointed to equations, 40 to figures, 42 to tables, 16 to algorithms and 380 to bibliography entries. The checker validates source ranges, both directions of every link, Markdown anchors and selected target identities. Link counts may change as coverage improves.
+The original six exports contained 474 mentions and 517 links. Of those links, 39 pointed to equations, 40 to figures, 42 to tables, 16 to algorithms and 380 to bibliography entries. The checker validates source ranges, both directions of every link, Markdown anchors and selected target identities. See the [English paper regression](english-paper-regression.md) for results including figure captions.
 
 These papers informed development. The checks cover selected transcriptions and structural integrity. They cannot establish mathematical equivalence, precision or recall on unseen documents.
 

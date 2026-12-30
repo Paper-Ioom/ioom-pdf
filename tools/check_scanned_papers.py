@@ -56,7 +56,7 @@ def generate(directory, corpus, kfed, dpi):
                         raise ValueError(f"unexpected text layer in {target}")
 
 
-def read_page(doc, key, errors, *, answers=None):
+def read_page(doc, key, errors, *, answers=None, unscored=None):
     if answers is None:
         answers = PAGES[key]
     if doc["pageCount"] != 1 or doc["ocrPageCount"] != 1 or doc["ocrErrors"]:
@@ -68,6 +68,8 @@ def read_page(doc, key, errors, *, answers=None):
         formulas = group["formulas"]
         if not tags and not any(f.get("number") for f in formulas):
             if None not in answers:
+                if unscored is not None:
+                    unscored.append((key, "transcribed" if formulas else "source"))
                 continue
             tags = [None]
         if len(tags) != 1 or tags[0] not in answers or tags[0] in found:
@@ -103,13 +105,13 @@ def references(key, number, ref):
 
 
 def check(directory, bundle, max_source, kfed_inequality=False):
-    errors, pairs = [], []
+    errors, pairs, unscored = [], [], []
     for key, answers in PAGES.items():
         if kfed_inequality and key == "kfed-4":
             extra = {None: (y, ref) for p, y, n, ref in DISPLAYS if p == 4 and n is None}
             answers = {**extra, **answers}
         doc = json.loads((directory / f"{key}.json").read_text())
-        found = read_page(doc, key, errors, answers=answers)
+        found = read_page(doc, key, errors, answers=answers, unscored=unscored)
         for number, (_, ref) in answers.items():
             pairs.append((key, number, references(key, number, ref), found.get(number)))
     values = {v for _, _, refs, actual in pairs for v in (*refs, actual) if v}
@@ -129,6 +131,8 @@ def check(directory, bundle, max_source, kfed_inequality=False):
             wrong += 1
             errors.append(f"{key} ({number}) unexpected transcription {actual}")
     print(f"Matching {good}/{len(pairs)}  source {source}  incorrect {wrong}  missed {missed}")
+    for key, status in unscored:
+        print(f"Outside reference set  {key}  unnumbered  {status}")
     if source > max_source:
         errors.append(f"Source fallback count {source} exceeds the limit of {max_source}.")
     if errors:
